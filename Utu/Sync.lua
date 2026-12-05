@@ -2,16 +2,19 @@
 -- Nothing here is visible in guild chat; it's addon-to-addon traffic.
 --
 -- Wire format: tab-separated, one item per message (<=255 bytes).
---   H digest count version   hello: fingerprint of everything I have
+--   H digest count version addonVersion fullDigest   hello
 --   S kind fields...          live change by the sender
---   B digest count            begin full dump
+--   R w fields...             live watch report by the sender
+--   B digest count fullDigest begin full dump
 --   D kind fields...          one item of a dump
---   E digest                  end of dump
+--   J w fields...             one watch report from a dump
+--   E digest fullDigest       end of dump
 --   W name zone subzone       sender just spotted a KoS player
 --   A attacker zone map x y   sender is being attacked (call for help), with map position
 --   O attacker victim yards   sender is on the way to help
 -- kinds:
 --   v  target by t del guid class note   one guildie's mark
+--   w  target by t del note sig           one guildie's watch report
 --   c  target by t                        pardon (clears marks <= t)
 --   g  target guild t                     target's guild, as observed at t
 --   k  target by t value zone guild who mode
@@ -20,6 +23,9 @@
 --   x  killId by t                        officer struck a claim
 --   d  victim killer t zone               a guildie was ganked (victim reports it)
 --   s  by t                               new season (clears kills <= t)
+--
+-- Older clients ignore R/J and compare the original digest. fullDigest
+-- includes both the original items and watch reports.
 --
 -- Convergence: on login you broadcast H. Anyone whose fingerprint differs
 -- schedules a dump after a random delay, and cancels it if someone with an
@@ -87,6 +93,8 @@ local function encodeItem(kind, a, b)
         -- the author's tag goes last: older clients ignore the extra field
         local sig = KOS.CleanSig(b.sig)
         return sig and (s .. SEP .. sig) or s
+    elseif kind == "watch" then
+        return join("w", a.n, b.by, tostring(b.t), b.del and "1" or "0", b.note or "", KOS.CleanSig(b.sig) or "")
     elseif kind == "clear" then
         return join("c", a.n, b.by, tostring(b.t))
     elseif kind == "guild" then -- a = target
@@ -146,6 +154,15 @@ local function decodeItem(s)
             note = (f4 == "1") and "" or KOS.CleanText(f7),
             sig = KOS.CleanSig((select(9, strsplit(SEP, s)))),
         }
+    elseif kind == "w" then
+        local key, target = KOS:Canonical(f1)
+        local _, by = KOS:Canonical(f2)
+        by = guildie(by)
+        local t, del = stamp(f3), f4 == "1"
+        local note = del and "" or KOS.CleanText(f5, KOS.WATCH_NOTE_MAX)
+        if not key or not by or not t or (not del and note == "") or key == KOS:Canonical(by) then return nil end
+        return "watch", { key = key, target = target, by = by, t = t, del = del or nil, note = note,
+            sig = KOS.CleanSig(f6), watch = true }
     elseif kind == "c" then
         local key, target = KOS:Canonical(f1)
         local _, by = KOS:Canonical(f2)
@@ -340,10 +357,10 @@ end
 ------------------------------------------------------------------------
 
 local function live(kind, a, b)
-    if KOS:IsGuildList() then enqueue(hi, itemMsg("S", kind, a, b)) end
+    if KOS:IsGuildList() then enqueue(hi, itemMsg(kind == "watch" and "R" or "S", kind, a, b)) end
 end
 
-function Sync:BroadcastVote(T, v) live("vote", T, v) end
+function Sync:BroadcastVote(T, v, watch) live(watch and "watch" or "vote", T, v) end
 function Sync:BroadcastClear(T, c) live("clear", T, c) end
 function Sync:BroadcastKill(k) live("kill", k) end
 function Sync:BroadcastGuild(T) live("guild", T) end
@@ -387,8 +404,8 @@ function Sync:Hello(manual)
         if manual then KOS:Print("Not in a guild, so there's nothing to sync.") end
         return
     end
-    local digest, count = KOS:Digest()
-    enqueue(hi, join("H", digest, count, VERSION, addonVersion()))
+    local digest, count, full = KOS:Digest()
+    enqueue(hi, join("H", digest, count, VERSION, addonVersion(), full))
     self.helloSent = true
     if manual then
         KOS:Print(string.format("Asked online guildies to compare lists (%d items, fingerprint %s).", count, digest))
@@ -423,8 +440,8 @@ end
 -- item one side refuses), stop answering it for an hour instead of
 -- re-sending everything forever.
 local answered = {}
-function Sync:ShouldAnswer(theirDigest)
-    local pair = theirDigest .. ">" .. (KOS:Digest())
+function Sync:ShouldAnswer(theirDigest, mine)
+    local pair = theirDigest .. ">" .. mine
     local now = GetTime()
     local a = answered[pair]
     if a and now - a.first < 3600 and a.count >= 2 then return false end
@@ -439,8 +456,8 @@ end
 
 function Sync:Dump()
     if not KOS:IsGuildList() then return end
-    local digest, count = KOS:Digest()
-    local seen = recentDump(digest)
+    local digest, count, full = KOS:Digest()
+    local seen = recentDump(full)
     if seen then
         -- someone sent this exact set recently; a late newcomer may have missed it, so try once more later
         if not self.retryScheduled then
@@ -454,14 +471,14 @@ function Sync:Dump()
     end
     self.pendingAsk = false
     lastDumpAt = GetTime()
-    dumpSeen[digest] = { at = GetTime(), officer = KOS:CanPardon(KOS:MyName()) }
-    enqueue(lo, join("B", digest, count))
+    dumpSeen[full] = { at = GetTime(), officer = KOS:CanPardon(KOS:MyName()) }
+    enqueue(lo, join("B", digest, count, full))
     local officer = KOS:CanPardon(KOS:MyName())
     KOS:EachItem(function(kind, a, b)
         local destructive = kind == "clear" or kind == "season" or kind == "strike"
-        if officer or not destructive then enqueue(lo, itemMsg("D", kind, a, b)) end
+        if officer or not destructive then enqueue(lo, itemMsg(kind == "watch" and "J" or "D", kind, a, b)) end
     end)
-    enqueue(lo, join("E", digest))
+    enqueue(lo, join("E", digest, full))
 end
 
 local lastSighting = {}
@@ -492,8 +509,8 @@ local function refreshSoon()
 end
 
 local function applyItem(kind, it)
-    if kind == "vote" then
-        return KOS:MergeVote(it.key, it.target, it, it.guid, it.class)
+    if kind == "vote" or kind == "watch" then
+        return KOS:MergeVote(it.key, it.target, it, it.guid, it.class, it.watch)
     elseif kind == "clear" then
         return KOS:MergeClear(it.key, it.target, it)
     elseif kind == "guild" then
@@ -513,7 +530,7 @@ end
 local function allowedLive(kind, it, senderKey, senderFull)
     if kind == "guild" then return true end -- anyone can report what guild they saw
     if KOS:Canonical(it.by) ~= senderKey then return false end
-    if kind == "vote" then return it.del or KOS:CanMark(senderFull) end
+    if kind == "vote" or kind == "watch" then return it.del or KOS:CanMark(senderFull) end
     if kind == "clear" or kind == "season" or kind == "strike" then return KOS:CanPardon(senderFull) end
     return true -- kills and deaths: players report their own
 end
@@ -592,7 +609,7 @@ end
 local pending = {}
 local function needsRank(kind)
     if kind == "clear" or kind == "season" or kind == "strike" then return true end
-    return kind == "vote" and KOS:MarkRank() ~= nil
+    return (kind == "vote" or kind == "watch") and KOS:MarkRank() ~= nil
 end
 local function deferIfUnknown(kind, who, text, sender)
     if KOS:IsGuildList() and needsRank(kind) and KOS:RankOf(who) == nil then
@@ -627,10 +644,13 @@ function Sync:OnMessage(text, sender, isRetry)
     if not tag then bump("drop", "unreadable"); return end
 
     if tag == "H" then
-        local digest, _, _, ver = strsplit(SEP, payload)
+        local digest, _, _, ver, full = strsplit(SEP, payload)
         noteVersion(ver)
         maybeReplyVersion(ver)
-        if digest ~= (KOS:Digest()) and self:ShouldAnswer(digest) then
+        local mine, _, myFull = KOS:Digest()
+        local theirs = full or digest
+        mine = full and myFull or mine
+        if theirs ~= mine and self:ShouldAnswer(theirs, mine) then
             self.pendingAsk = true
             self:ScheduleDump()
         end
@@ -641,9 +661,9 @@ function Sync:OnMessage(text, sender, isRetry)
         local n, mine = versionNum(ver), versionNum(addonVersion())
         if versionReply and n and mine and n >= mine then versionReply:Cancel(); versionReply = nil end
 
-    elseif tag == "S" then
+    elseif tag == "S" or tag == "R" then
         local kind, it = decodeItem(payload)
-        if not kind then bump("drop", "couldn't read item"); return end
+        if not kind or (kind == "watch") ~= (tag == "R") then bump("drop", "couldn't read item"); return end
         if not isRetry and deferIfUnknown(kind, senderFull, text, sender) then bump("drop", "waiting for guild roster"); return end
         if not allowedLive(kind, it, senderKey, senderFull) then bump("drop", "sender's rank can't do that"); return end
         local bandBefore = bandOf(kind, it)
@@ -654,9 +674,9 @@ function Sync:OnMessage(text, sender, isRetry)
             KOS:Changed()
         end
 
-    elseif tag == "D" then
+    elseif tag == "D" or tag == "J" then
         local kind, it = decodeItem(payload)
-        if not kind then bump("drop", "couldn't read item"); return end
+        if not kind or (kind == "watch") ~= (tag == "J") then bump("drop", "couldn't read item"); return end
         local destructive = kind == "clear" or kind == "season" or kind == "strike"
         -- Destructive items only count when a current officer relays them. The
         -- author named inside can't be trusted (anyone could write the GM's
@@ -665,8 +685,8 @@ function Sync:OnMessage(text, sender, isRetry)
         if destructive and not isRetry and deferIfUnknown(kind, senderFull, text, sender) then return end
         if destructive and not KOS:CanPardon(senderFull) then return end
         -- relayed items in my name: check them against what I actually did
-        if (kind == "vote" or kind == "kill") and KOS:Canonical(it.by) == KOS:MyKey() then
-            if kind == "vote" then KOS:AuditVote(it, senderFull) else KOS:AuditKill(it, senderFull) end
+        if (kind == "vote" or kind == "watch" or kind == "kill") and KOS:Canonical(it.by) == KOS:MyKey() then
+            if kind == "kill" then KOS:AuditKill(it, senderFull) else KOS:AuditVote(it, senderFull) end
         end
         if applyItem(kind, it) then
             Sync:CountAway(kind, it)
@@ -674,17 +694,22 @@ function Sync:OnMessage(text, sender, isRetry)
         end
 
     elseif tag == "B" then
-        local digest = strsplit(SEP, payload)
+        local digest, _, full = strsplit(SEP, payload)
+        local theirs = full or digest
+        local _, _, myFull = KOS:Digest()
         local fromOfficer = KOS:CanPardon(senderFull)
-        dumpSeen[digest] = { at = GetTime(), officer = fromOfficer }
+        dumpSeen[theirs] = { at = GetTime(), officer = fromOfficer }
         -- someone with the same data is already sending it; an officer only
         -- stands down for another officer (only officers relay pardons)
-        if digest == (KOS:Digest()) and (fromOfficer or not KOS:CanPardon(KOS:MyName())) then self:CancelDump() end
+        if theirs == myFull and (fromOfficer or not KOS:CanPardon(KOS:MyName())) then self:CancelDump() end
 
     elseif tag == "E" then
-        local digest = strsplit(SEP, payload)
-        if digest == (KOS:Digest()) then self:CancelDump()
-        elseif self:ShouldAnswer(digest) then self.pendingAsk = true; self:ScheduleDump() end
+        local digest, full = strsplit(SEP, payload)
+        local theirs = full or digest
+        local mine, _, myFull = KOS:Digest()
+        mine = full and myFull or mine
+        if theirs == myFull then self:CancelDump()
+        elseif theirs ~= mine and self:ShouldAnswer(theirs, mine) then self.pendingAsk = true; self:ScheduleDump() end
 
     elseif tag == "A" then
         local attacker, zone, map, x, y, how = strsplit(SEP, payload)

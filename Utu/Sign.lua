@@ -237,7 +237,7 @@ end
 function KOS:VerifyVote(it)
     local lk = self:ListKey()
     if not it.sig or not lk then return false end
-    return valid(it.sig, self.VoteSigText(lk, it.key, self:Canonical(it.by), it.t, it.del, it.note), self:SigKeys())
+    return valid(it.sig, self.VoteSigText(lk, self.VoteKey(it.key, it.watch), self:Canonical(it.by), it.t, it.del, it.note), self:SigKeys())
 end
 
 function KOS:VerifyKill(it)

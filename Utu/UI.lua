@@ -1,6 +1,7 @@
 -- Utu: main window. Everything is doable from here; slash
 -- commands are just shortcuts.
 --   Wanted    the list, with an add form and a detail pane per player
+--   Watchlist same-faction players and the reasons guildies reported them
 --   Hunters   your rank card + the season leaderboard
 --   Guilds    enemy guilds, their bounty level and the war ledger
 --   Activity  every guild event (chat only gets the important ones)
@@ -44,6 +45,8 @@ local function Edit(parent, w, placeholder)
     e:SetAutoFocus(false)
     e.ph = Text(e, "GameFontDisableSmall")
     e.ph:SetPoint("LEFT", 2, 0)
+    e.ph:SetWidth(w - 4)
+    e.ph:SetWordWrap(false)
     e.ph:SetText(placeholder or "")
     e:HookScript("OnTextChanged", function(self) self.ph:SetShown(self:GetText() == "") end)
     e:SetScript("OnEscapePressed", e.ClearFocus)
@@ -88,6 +91,82 @@ local function Divider(parent, x, y, w)
     return t
 end
 
+------------------------------------------------------------------------
+-- Add or edit a report
+------------------------------------------------------------------------
+
+local reasonPrompt
+local reasonPresets = {
+    wanted = { "Ganked me", "Corpse camping", "Attacked a guildie" },
+    watch = { "Ninja looting", "Harassment", "Group disruption" },
+}
+
+local function buildReasonPrompt()
+    local p = CreateFrame("Frame", "UtuReasonPrompt", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
+    p:SetSize(448, 190)
+    p:SetPoint("CENTER")
+    p:SetFrameStrata("DIALOG")
+    p:SetClampedToScreen(true)
+    p:EnableMouse(true)
+    if p.SetBackdrop then
+        p:SetBackdrop({
+            bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1,
+        })
+        p:SetBackdropColor(0.06, 0.06, 0.07, 1)
+        p:SetBackdropBorderColor(0.35, 0.32, 0.25, 1)
+    end
+    p:Hide()
+    tinsert(UISpecialFrames, "UtuReasonPrompt")
+
+    p.title = Text(p, "GameFontNormalLarge")
+    p.title:SetPoint("TOPLEFT", 16, -14)
+    p.title:SetWidth(416)
+    p.title:SetWordWrap(false)
+    p.label = Text(p, "GameFontHighlightSmall")
+    p.label:SetPoint("TOPLEFT", 16, -44)
+    p.label:SetWidth(416)
+    p.note = Edit(p, 406, "")
+    p.note:SetPoint("TOPLEFT", 22, -104)
+    p.presets = {}
+    for i = 1, 3 do
+        local b = Button(p, "", 132, function(button)
+            p.note:SetText(button:GetText())
+            p.note:SetFocus()
+            p.note:SetCursorPosition(#button:GetText())
+        end)
+        b:SetPoint("TOPLEFT", 16 + (i - 1) * 142, -65)
+        p.presets[i] = b
+    end
+    local function save()
+        local d = p.data
+        if KOS:Mark(d.name, p.note:GetText(), d.guid, d.class, d.watch) then p:Hide() end
+    end
+    p.save = Button(p, "Save", 96, save)
+    p.save:SetPoint("BOTTOMRIGHT", -16, 14)
+    local cancel = Button(p, "Cancel", 96, function() p:Hide() end)
+    cancel:SetPoint("RIGHT", p.save, "LEFT", -8, 0)
+    p.note:SetScript("OnEnterPressed", save)
+    p.note:SetScript("OnEscapePressed", function() p:Hide() end)
+    p:SetScript("OnHide", function() p.note:ClearFocus() end)
+    return p
+end
+
+function KOS:ShowReasonPrompt(name, note, guid, class, watch)
+    if not reasonPrompt then reasonPrompt = buildReasonPrompt() end
+    local p = reasonPrompt
+    p.data = { name = name, guid = guid, class = class, watch = watch }
+    p.title:SetText((watch and "Watchlist: " or "Kill on Sight: ") .. self:Display(name))
+    p.label:SetText(watch and (self:IsGuildList() and "Reason shared with your guild" or "Reason") or "Note (optional)")
+    p.note:SetMaxLetters(watch and self.WATCH_NOTE_MAX or self.NOTE_MAX)
+    p.note:SetText(note)
+    for i, reason in ipairs(reasonPresets[watch and "watch" or "wanted"]) do p.presets[i]:SetText(reason) end
+    p:Show()
+    p.note:SetFocus()
+    p.note:SetCursorPosition(#note)
+end
+
+function KOS.ReasonWidgets() return reasonPrompt end -- for tests
+
 local function classColor(class)
     local c = class and RAID_CLASS_COLORS and RAID_CLASS_COLORS[class]
     if c then return string.format("|cff%02x%02x%02x", c.r * 255, c.g * 255, c.b * 255) end
@@ -115,6 +194,7 @@ local function List(parent, x, y, w, h, rowH, build, fill, onClick)
     local L = { rows = {} }
     L.empty = Text(parent, "GameFontDisable", "CENTER")
     L.empty:SetPoint("CENTER", scroll, "CENTER")
+    L.empty:SetWidth(w - 42)
     function L:Update(items, isSelected)
         for i, item in ipairs(items) do
             local r = self.rows[i]
@@ -200,6 +280,7 @@ local function DetailPane(p)
     d.subtitle:SetWidth(DETAIL_W - 24)
     d.placeholder = Text(d, "GameFontDisable", "CENTER")
     d.placeholder:SetPoint("CENTER")
+    d.placeholder:SetWidth(DETAIL_W - 24)
     return d
 end
 
@@ -217,15 +298,8 @@ end
 local function markFromForm()
     local name = strtrim(wanted.name:GetText() or "")
     local note = wanted.note:GetText() or ""
-    if name == "" then
-        local info = KOS:UnitInfo("target")
-        if not info then KOS:Print("Type a name, or target a player."); return end
-        KOS:Mark(info.full, note, info.guid, info.class)
-        sel.wanted = KOS:Canonical(info.full)
-    else
-        KOS:Mark(name, note)
-        sel.wanted = KOS:Canonical(name)
-    end
+    if not KOS:AddPlayer(name ~= "" and name or nil, note) then return end
+    sel.wanted = KOS:Canonical(name ~= "" and name or KOS:UnitFull("target"))
     wanted.name:SetText("")
     wanted.note:SetText("")
     wanted.name:ClearFocus()
@@ -448,6 +522,122 @@ local function refreshWanted()
         d.myNote:SetText(mine and mine.note or "")
         wanted.noteSynced = sel.wanted
     end
+end
+
+------------------------------------------------------------------------
+-- Watchlist
+------------------------------------------------------------------------
+
+local watch = {}
+
+local function selectedWatch()
+    return sel.watch and KOS:GetTarget(sel.watch, nil, false, true)
+end
+
+local function buildWatchRow(r)
+    r.title = Text(r, "GameFontNormal")
+    r.title:SetPoint("TOPLEFT", 8, -5)
+    r.title:SetPoint("RIGHT", r, "RIGHT", -8, 0)
+    r.title:SetWordWrap(false)
+    r.sub = Text(r, "GameFontHighlightSmall")
+    r.sub:SetPoint("TOPLEFT", r.title, "BOTTOMLEFT", 0, -3)
+    r.sub:SetPoint("RIGHT", r, "RIGHT", -8, 0)
+    r.sub:SetWordWrap(true)
+    r.sub:SetMaxLines(2)
+end
+
+local function buildWatch()
+    local p = newPage("watch")
+    local function add()
+        local name = strtrim(watch.name:GetText())
+        if KOS:AddPlayer(name ~= "" and name or nil, nil, true) then
+            watch.name:SetText("")
+            watch.name:ClearFocus()
+        end
+    end
+    watch.name = Edit(p, 180, "Name (blank = target)")
+    watch.name:SetMaxLetters(77)
+    watch.name:SetPoint("TOPLEFT", 20, -6)
+    watch.name:SetScript("OnEnterPressed", add)
+    local button = Button(p, "Add to Watchlist", 130, add)
+    button:SetPoint("LEFT", watch.name, "RIGHT", 8, 0)
+
+    watch.search = Edit(p, 180, "Search players or reasons")
+    watch.search:SetPoint("TOPLEFT", 20, -32)
+    watch.search:SetScript("OnTextChanged", function(self)
+        self.ph:SetShown(self:GetText() == "")
+        if watch.list then watch.list:ScrollToTop() end
+        KOS:RefreshUI()
+    end)
+    watch.search:SetScript("OnEnterPressed", watch.search.ClearFocus)
+    watch.list = List(p, 10, -56, LIST_W, H + TOP - 28 - 64, 46, buildWatchRow, function(r, T)
+        local note, by = KOS:TopNote(T)
+        r.title:SetText(KOS:Display(T.n) .. (KOS:MyVote(T) and " |cff40ff40(your report)|r" or ""))
+        r.sub:SetText(note .. (by and (" |cff888888- " .. KOS:Display(by) .. "|r") or ""))
+    end, function(T)
+        sel.watch = KOS:Canonical(T.n)
+        watch.reports:ScrollToTop()
+        KOS:RefreshUI()
+    end)
+
+    local d = DetailPane(p)
+    watch.d = d
+    d.placeholder:SetText("Select a player to read their reports.")
+    d.title:SetWordWrap(false)
+    watch.reports = List(d, 12, -55, DETAIL_W - 12, H + TOP - 28 - 111, 48, buildWatchRow, function(r, v)
+        r.title:SetText(KOS:Display(v.by) .. " |cff888888" .. KOS.Ago(v.t)
+            .. (KOS:IsMuted(v.by) and " (muted)" or "") .. "|r")
+        r.sub:SetText(v.note)
+    end)
+    watch.edit = Button(d, "Add my report", 123, function()
+        local T = selectedWatch()
+        if T then KOS:PromptNote(T.n, nil, nil, true) end
+    end)
+    watch.edit:SetPoint("BOTTOMLEFT", 12, 10)
+    watch.remove = Button(d, "Remove my report", 127, function()
+        local T = selectedWatch()
+        if T then KOS:Unmark(T.n, true) end
+    end)
+    watch.remove:SetPoint("LEFT", watch.edit, "RIGHT", 6, 0)
+end
+
+function KOS.WatchWidgets() return watch end -- for tests
+
+local function refreshWatch()
+    local filter = strtrim(watch.search:GetText() or ""):lower()
+    local items = {}
+    for _, T in pairs(KOS:Watchlist()) do
+        local votes = KOS:ActiveVotes(T)
+        if #votes > 0 then
+            local match = T.n:lower():find(filter, 1, true)
+            for _, v in ipairs(votes) do
+                if match then break end
+                match = v.note:lower():find(filter, 1, true)
+            end
+            if match then items[#items + 1] = T end
+        end
+    end
+    table.sort(items, function(a, b) return a.n < b.n end)
+    watch.list:Update(items, function(T) return KOS:Canonical(T.n) == sel.watch end)
+    watch.list.empty:SetText(filter == "" and "Watchlist is empty." or "No players match your search.")
+
+    local d, T = watch.d, selectedWatch()
+    local votes = T and KOS:ActiveVotes(T) or {}
+    local show = #votes > 0
+    d.placeholder:SetShown(not show)
+    d.title:SetShown(show)
+    d.subtitle:SetShown(show)
+    watch.edit:SetShown(show)
+    local mine = KOS:MyVote(T)
+    watch.remove:SetShown(mine ~= nil)
+    local newest = {}
+    for i = #votes, 1, -1 do newest[#newest + 1] = votes[i] end
+    watch.reports:Update(newest)
+    watch.reports.empty:Hide()
+    if not show then return end
+    d.title:SetText(KOS:Display(T.n))
+    d.subtitle:SetText(#votes .. (#votes == 1 and " report" or " reports"))
+    watch.edit:SetText(mine and "Edit my report" or "Add my report")
 end
 
 ------------------------------------------------------------------------
@@ -911,7 +1101,7 @@ end
 ------------------------------------------------------------------------
 
 local REFRESH = {
-    wanted = refreshWanted, hunters = refreshHunters, guilds = refreshGuilds,
+    wanted = refreshWanted, watch = refreshWatch, hunters = refreshHunters, guilds = refreshGuilds,
     activity = refreshActivity, settings = function() settingsRefresh() end, officer = refreshOfficer,
 }
 
@@ -921,7 +1111,10 @@ local function addTab(key, label)
     b.label = Text(b, "GameFontNormal", "CENTER")
     b.label:SetPoint("CENTER", 0, 1)
     b.label:SetText(label)
-    b:SetWidth(math.max(70, (b.label:GetStringWidth() or 60) + 24))
+    local width = math.max(70, (b.label:GetStringWidth() or 60) + 24)
+    b:SetWidth(width)
+    b.label:SetWidth(width - 12)
+    b.label:SetWordWrap(false)
     b.line = b:CreateTexture(nil, "OVERLAY")
     b.line:SetHeight(2)
     b.line:SetPoint("BOTTOMLEFT", 6, 0)
@@ -987,6 +1180,7 @@ local function build()
     f.footer:SetWordWrap(false)
 
     addTab("wanted", "Wanted")
+    addTab("watch", "Watchlist")
     addTab("hunters", "Hunters")
     addTab("guilds", "Guilds")
     addTab("activity", "Activity")
@@ -994,6 +1188,7 @@ local function build()
     addTab("officer", "Officer")
 
     buildWanted()
+    buildWatch()
     buildHunters()
     buildGuilds()
     buildActivity()

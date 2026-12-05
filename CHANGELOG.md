@@ -5,6 +5,10 @@ Newest first. Each `## version` section becomes that version's GitHub release no
 bullets short and written for players. `./build.sh` checks that the top section
 matches the version in `Utu/Utu.toc`.
 
+## 0.11.0
+- **Same-faction Watchlist.** Report loot disputes, harassment or other incidents from the new tab, a player's right-click menu, or `/utu watch Name`. Updated guildies share reports. Utu shows a quiet chat warning with the reason when a watched player whispers you, invites you, or joins your group.
+- **Quick reasons.** Choose an editable preset such as **Ninja looting** for Watchlist reports or **Corpse camping** for Wanted marks, or type your own reason.
+
 ## 0.10.4
 - **Spotted tracker redesign:** each sighting is now two lines, name and bounty, then place and who saw them. Sightings in your subzone are listed first in red. Left-click the ✕ to clear the list, right-click to snooze it for 15 minutes. Sightings in your subzone still show while snoozed.
 

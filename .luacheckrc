@@ -24,7 +24,7 @@ read_globals = {
     "CanBeRaidTarget", "CanEditGuildInfo", "CombatLogGetCurrentEventInfo", "CreateFrame", "CreateFromMixins",
     "CreateVector2D", "DEFAULT_CHAT_FRAME", "Enum", "GameTooltip", "GetAddOnMetadata",
     "GetBuildInfo", "GetGuildInfo", "GetGuildInfoText", "GetGuildRosterInfo",
-    "GetNormalizedRealmName", "GetNumGuildMembers", "GetRaidTargetIndex", "GetRealZoneText",
+    "GetNormalizedRealmName", "GetNumGroupMembers", "GetNumGuildMembers", "GetRaidTargetIndex", "GetRealZoneText",
     "GetRealmName", "GetServerTime", "GetSubZoneText", "GetTime", "GuildRoster", "HideUIPanel",
     "InCombatLockdown", "MapCanvasDataProviderMixin", "InterfaceOptionsFrame", "InterfaceOptions_AddCategory", "IsInGroup",
     "IsInGuild", "IsInInstance", "IsInRaid", "IsResting", "LE_PARTY_CATEGORY_INSTANCE", "LibStub",

@@ -9,6 +9,7 @@ KOS.PREFIX = "KOS2"
 KOS.HOME_URL = "github.com/jonocairns/utu"
 KOS.ENCOUNTER_NOTE_MAX = 60
 KOS.NOTE_MAX = 100 -- bytes; keeps one mark inside a single 255-byte addon message
+KOS.WATCH_NOTE_MAX = 60 -- leaves room for two full names and a signature
 KOS.DEFAULT_PARDON_RANK = 1 -- without a guild-info tag, GM (0) and rank 1 can pardon
 KOS.SKULL = "Interface\\TargetingFrame\\UI-RaidTargetingIcon_8" -- marks a player as kill on sight
 KOS.LOGO = "Interface\\AddOns\\Utu\\Media\\logo" -- the addon itself (pūkana face)
@@ -811,6 +812,7 @@ function KOS:InitDB()
             list.entries = nil
         end
         list.targets = list.targets or {}
+        if type(list.watch) ~= "table" then list.watch = {} end
         list.kills = list.kills or {}
         list.struck = list.struck or {}
         list.deaths = list.deaths or {}
@@ -844,17 +846,25 @@ function KOS:DropDamaged(list)
         end
         return true
     end
-    for key, T in pairs(list.targets) do
-        if type(T) ~= "table" or type(T.n) ~= "string" then
-            list.targets[key] = nil
-        else
-            if type(T.votes) ~= "table" then T.votes = {} end
-            for vk, v in pairs(T.votes) do
-                if not ok(v, "by") then T.votes[vk] = nil else v.sig = KOS.CleanSig(v.sig) end
+    local function tidyTargets(targets, watch)
+        for key, T in pairs(targets) do
+            if type(T) ~= "table" or type(T.n) ~= "string" then
+                targets[key] = nil
+            else
+                if type(T.votes) ~= "table" then T.votes = {} end
+                for vk, v in pairs(T.votes) do
+                    if not ok(v, "by") or (watch and not v.del and (type(v.note) ~= "string" or v.note == "")) then
+                        T.votes[vk] = nil
+                    else
+                        v.sig = KOS.CleanSig(v.sig)
+                    end
+                end
+                if T.cleared ~= nil and not ok(T.cleared, "by") then T.cleared = nil end
             end
-            if T.cleared ~= nil and not ok(T.cleared, "by") then T.cleared = nil end
         end
     end
+    tidyTargets(list.targets)
+    tidyTargets(list.watch, true)
     for id, k in pairs(list.kills) do
         if not ok(k, "by", "target") then list.kills[id] = nil else k.sig = KOS.CleanSig(k.sig) end
     end
@@ -879,32 +889,36 @@ function KOS:RepairNames(list)
     local function guildie(name) return fix(self:GuildieName(name)) end
     local function newer(a, b) return not a or (b and (b.t or 0) > (a.t or 0)) end
 
-    local targets = {}
-    for key, T in pairs(list.targets) do
-        local nkey = self:Canonical(T.n) or key
-        T.n = fix(T.n)
-        local votes = {}
-        for vk, v in pairs(T.votes or {}) do
-            v.by = guildie(v.by)
-            local rk = self:Canonical(v.by) or vk
-            if newer(votes[rk], v) then votes[rk] = v end
-        end
-        T.votes = votes
-        if T.cleared then T.cleared.by = guildie(T.cleared.by) end
-        local cur = targets[nkey]
-        if not cur then
-            targets[nkey] = T
-        else
-            for vk, v in pairs(T.votes) do
-                if newer(cur.votes[vk], v) then cur.votes[vk] = v end
+    local function repairTargets(entries)
+        local targets = {}
+        for key, T in pairs(entries) do
+            local nkey = self:Canonical(T.n) or key
+            T.n = fix(T.n)
+            local votes = {}
+            for vk, v in pairs(T.votes or {}) do
+                v.by = guildie(v.by)
+                local rk = self:Canonical(v.by) or vk
+                if newer(votes[rk], v) then votes[rk] = v end
             end
-            if T.cleared and newer(cur.cleared, T.cleared) then cur.cleared = T.cleared end
-            for k, v in pairs(T) do
-                if cur[k] == nil and type(v) ~= "table" then cur[k] = v end
+            T.votes = votes
+            if T.cleared then T.cleared.by = guildie(T.cleared.by) end
+            local cur = targets[nkey]
+            if not cur then
+                targets[nkey] = T
+            else
+                for vk, v in pairs(T.votes) do
+                    if newer(cur.votes[vk], v) then cur.votes[vk] = v end
+                end
+                if T.cleared and newer(cur.cleared, T.cleared) then cur.cleared = T.cleared end
+                for k, v in pairs(T) do
+                    if cur[k] == nil and type(v) ~= "table" then cur[k] = v end
+                end
             end
         end
+        return targets
     end
-    list.targets = targets
+    list.targets = repairTargets(list.targets)
+    list.watch = repairTargets(list.watch)
 
     local deaths = {}
     for _, d in pairs(list.deaths) do
@@ -977,19 +991,20 @@ function KOS:IsGuildList()
     return k ~= nil and k ~= "_personal"
 end
 
-local EMPTY_LIST = { targets = {}, kills = {}, struck = {}, deaths = {} } -- stand-in while guild info loads; never written
+local EMPTY_LIST = { targets = {}, watch = {}, kills = {}, struck = {}, deaths = {} } -- stand-in while guild info loads; never written
 function KOS:List()
     local key = self:ListKey()
     if not key then return EMPTY_LIST end
     local lists = self.db.lists
     local l = lists[key]
     if not l then
-        l = { targets = {}, kills = {}, struck = {}, deaths = {} }
+        l = { targets = {}, watch = {}, kills = {}, struck = {}, deaths = {} }
         lists[key] = l
     end
     return l
 end
 function KOS:Targets() return self:List().targets end
+function KOS:Watchlist() return self:List().watch end
 function KOS:Kills() return self:List().kills end
 function KOS:Deaths() return self:List().deaths end
 local EMPTY = EMPTY_LIST.targets
@@ -1028,10 +1043,10 @@ function KOS:RecalcAll()
     self:InvalidateIndex()
 end
 
-function KOS:GetTarget(key, full, create)
-    local targets = self:Targets()
+function KOS:GetTarget(key, full, create, watch)
+    local targets = watch and self:Watchlist() or self:Targets()
     local T = targets[key]
-    if not T and create and targets ~= EMPTY then
+    if not T and create and targets ~= EMPTY and targets ~= EMPTY_LIST.watch then
         T = { n = full, votes = {}, w = 0, on = false }
         targets[key] = T
     end
@@ -1077,10 +1092,11 @@ function KOS:ActiveVotes(T)
 end
 
 -- Most recent non-empty note, and its author.
-function KOS:TopNote(T)
+function KOS:TopNote(T, skipMuted)
     local best
     for _, v in pairs(T.votes) do
-        if self:MarkActive(v) and v.note ~= "" and (not best or v.t > best.t) then best = v end
+        if self:MarkActive(v) and v.note ~= "" and (not best or v.t > best.t)
+            and (not skipMuted or not self:IsMuted(v.by)) then best = v end
     end
     if best then return best.note, best.by end
     return ""
@@ -1097,8 +1113,8 @@ end
 
 -- One guildie's mark on one player. Each guildie only ever edits their own
 -- mark, so the newest timestamp per (player, guildie) wins.
-function KOS:MergeVote(key, full, v, guid, class)
-    local T = self:GetTarget(key, full, true)
+function KOS:MergeVote(key, full, v, guid, class, watch)
+    local T = self:GetTarget(key, full, true, watch)
     if not T then return false end
     if guid and not T.guid then T.guid = guid; self:InvalidateIndex() end
     if class and not T.class then T.class = class end
@@ -1112,8 +1128,10 @@ function KOS:MergeVote(key, full, v, guid, class)
     end
     if cur and cur.t >= v.t then return false end
     T.votes[rkey] = { by = v.by, note = v.note or "", t = v.t, del = v.del or nil, sig = KOS.CleanSig(v.sig) }
-    self:Recalc(T)
-    self:InvalidateIndex()
+    if not watch then
+        self:Recalc(T)
+        self:InvalidateIndex()
+    end
     return true
 end
 
@@ -1192,6 +1210,11 @@ end
 -- This character's record for the current guild list (nil outside a guild
 -- or before the guild loads). Created on first use, seeded from my items
 -- already in the list so they don't look unknown.
+-- Keep a player's watch report and bounty mark distinct in the ledger and signature.
+function KOS.VoteKey(key, watch)
+    return watch and ("watch/" .. key) or key
+end
+
 function KOS:Ledger()
     if not self:IsGuildList() then return nil end
     local list, me, lk = self:List(), self:MyKey(), self:ListKey()
@@ -1202,10 +1225,14 @@ function KOS:Ledger()
     if L then return L end
     L = { since = GetServerTime(), votes = {}, kills = {}, flags = {} }
     mine[lk] = L
-    for key, T in pairs(list.targets) do
-        local v = T.votes and T.votes[me]
-        if v then L.votes[key] = { n = T.n, t = v.t, del = v.del or nil, note = v.note or "" } end
+    local function seed(targets, watch)
+        for key, T in pairs(targets) do
+            local v = T.votes and T.votes[me]
+            if v then L.votes[self.VoteKey(key, watch)] = { n = T.n, t = v.t, del = v.del or nil, note = v.note or "" } end
+        end
     end
+    seed(list.targets)
+    seed(list.watch, true)
     for id, k in pairs(list.kills) do
         if self:Canonical(k.by) == me then L.kills[id] = { by = k.by, target = k.target, t = k.t, v = k.v } end
     end
@@ -1237,7 +1264,9 @@ function KOS:TidyLedgers()
         for _, L in pairs(lists) do
             local votes, kills = {}, {}
             for key, e in pairs(L.votes or {}) do
-                local k2 = (type(e.n) == "string" and self:Canonical(e.n)) or key
+                local nameKey = type(e.n) == "string" and self:Canonical(e.n)
+                local watch = type(key) == "string" and key:sub(1, 6) == "watch/"
+                local k2 = nameKey and self.VoteKey(nameKey, watch) or key
                 local cur = votes[k2]
                 if type(e.t) == "number" and (not cur or e.t > cur.t) then votes[k2] = e end
             end
@@ -1289,7 +1318,8 @@ end
 function KOS:AuditVote(it, via)
     local L = self:Ledger()
     if not L then return end
-    local e = L.votes[it.key]
+    local voteKey = self.VoteKey(it.key, it.watch)
+    local e = L.votes[voteKey]
     local del = it.del and true or false
     local bad
     if not e then
@@ -1306,20 +1336,23 @@ function KOS:AuditVote(it, via)
     -- signed by this client: genuinely mine (e.g. made before a crash lost
     -- the record), so learn it instead of flagging it
     if self:VerifyVote(it) then
-        if not e or it.t >= e.t then L.votes[it.key] = { n = it.target, t = it.t, del = it.del or nil, note = it.note or "" } end
+        if not e or it.t >= e.t then self:LedgerVote(voteKey, it.target, it) end
         return
     end
     local name, relay = quoteName(it.target), self:Display(via)
+    local what = it.watch and "watch report" or "mark"
+    local add, rm = it.watch and "watch" or "add", it.watch and "unwatch" or "rm"
     local text
     if del and e and not e.del then
-        text = "a sync relayed by " .. relay .. " says you removed your mark on " .. self:Display(it.target)
-            .. ", but your client has no record of that. If that wasn't you on another computer and you still want the mark, re-add it: /utu add " .. name
+        text = "a sync relayed by " .. relay .. " says you removed your " .. what .. " on " .. self:Display(it.target)
+            .. ", but your client has no record of that. If that wasn't you on another computer and you still want the "
+            .. what .. ", re-add it: /utu " .. add .. " " .. name
     else
-        text = "a sync relayed by " .. relay .. " has a mark in your name on " .. self:Display(it.target)
-            .. " that your client has no record of. If that wasn't you on another computer, remove it with /utu rm " .. name
+        text = "a sync relayed by " .. relay .. " has a " .. what .. " in your name on " .. self:Display(it.target)
+            .. " that your client has no record of. If that wasn't you on another computer, remove it with /utu " .. rm .. " " .. name
     end
-    self:FlagForgery(L, table.concat({ "v", it.key, it.t, del and 1 or 0, it.note or "" }, "|"),
-        { kind = "mark", target = it.target, t = it.t, del = del or nil, via = via }, text)
+    self:FlagForgery(L, table.concat({ "v", voteKey, it.t, del and 1 or 0, it.note or "" }, "|"),
+        { kind = what, target = it.target, t = it.t, del = del or nil, via = via }, text)
 end
 
 -- A synced bounty claim in my name, checked before it's merged.
@@ -1355,7 +1388,7 @@ function KOS:FlagLines()
         local f = L.flags[i]
         local what = (f.kind == "claim" and ("claim of " .. tostring(f.v) .. " pts on "))
             or (f.kind == "lowered" and ("claim lowered to " .. tostring(f.v) .. " pts on "))
-            or (f.del and "removal of your mark on ") or "mark on "
+            or ((f.del and "removal of your " or "") .. (f.kind == "watch report" and f.kind or "mark") .. " on ")
         out[#out + 1] = date("%d %b %H:%M", f.at or 0) .. ": " .. what .. self:Display(f.target) .. ", relayed by " .. self:Display(f.via)
     end
     return out
@@ -1532,6 +1565,11 @@ function KOS:RecoverBlankGuildList()
             current.seen, current.seenBy, current.zone = T.seen, T.seenBy, T.zone
         end
     end
+    for key, T in pairs(source.watch) do
+        for _, v in pairs(T.votes) do
+            self:MergeVote(key, T.n, { by = v.by, t = v.t, del = v.del, note = v.note }, nil, nil, true)
+        end
+    end
     for _, d in pairs(source.deaths) do self:MergeDeath(d) end
     for id, x in pairs(source.struck) do self:MergeStrike(id, x) end
     for _, k in pairs(source.kills) do
@@ -1576,13 +1614,16 @@ end
 
 -- Calls fn(kind, ...) for every synced item:
 --   "vote", T, v  |  "clear", T, c  |  "guild", T  |  "kill", k  |  "strike", id, x
---   "death", d  |  "season", s
+--   "death", d  |  "season", s  |  "watch", T, v
 function KOS:EachItem(fn)
     local list = self:List()
     for _, T in pairs(list.targets) do
         for _, v in pairs(T.votes) do fn("vote", T, v) end
         if T.cleared then fn("clear", T, T.cleared) end
         if T.guildT then fn("guild", T) end
+    end
+    for _, T in pairs(list.watch) do
+        for _, v in pairs(T.votes) do fn("watch", T, v) end
     end
     for _, k in pairs(list.kills) do fn("kill", k) end
     self:PruneKills()
@@ -1592,7 +1633,16 @@ function KOS:EachItem(fn)
     if list.season then fn("season", list.season) end
 end
 
--- Order-independent fingerprint of everything that syncs.
+local function hashItems(items, h)
+    table.sort(items)
+    for _, s in ipairs(items) do
+        for i = 1, #s do h = (h * 33 + s:byte(i)) % 4294967296 end
+        h = (h * 33 + 59) % 4294967296
+    end
+    return h
+end
+
+-- The first fingerprint covers the items that older clients can read.
 function KOS:Digest()
     local items = {}
     local list = self:List()
@@ -1609,13 +1659,14 @@ function KOS:Digest()
     for id in pairs(list.struck) do items[#items + 1] = "x|" .. id end
     for id in pairs(list.deaths) do items[#items + 1] = "d|" .. id end
     if list.season then items[#items + 1] = "s|" .. list.season.t .. ":" .. list.season.by end
-    table.sort(items)
-    local h = 5381
-    for _, s in ipairs(items) do
-        for i = 1, #s do h = (h * 33 + s:byte(i)) % 4294967296 end
-        h = (h * 33 + 59) % 4294967296
+    local h = hashItems(items, 5381)
+    local reports = {}
+    for key, T in pairs(list.watch) do
+        for rk, v in pairs(T.votes) do
+            reports[#reports + 1] = table.concat({ "w", key, rk, v.t, v.del and 1 or 0 }, "|")
+        end
     end
-    return string.format("%08x", h), #items
+    return string.format("%08x", h), #items, string.format("%08x", hashItems(reports, h))
 end
 
 ------------------------------------------------------------------------
@@ -1929,7 +1980,7 @@ function KOS:Changed()
 end
 
 -- Add or update *my* mark on a player.
-function KOS:Mark(name, note, guid, class)
+function KOS:Mark(name, note, guid, class, watch)
     local key, full = self:Canonical(name)
     if not key then self:Print("Not a valid character name:", tostring(name)); return end
     if key == self:MyKey() then self:Print("You can't mark yourself."); return end
@@ -1937,17 +1988,26 @@ function KOS:Mark(name, note, guid, class)
         self:Print("Only guild rank " .. self:MarkRank() .. " and above can mark players (set in guild info).")
         return
     end
-    local T = self:GetTarget(key, full, true)
+    note = self.CleanText(note, watch and self.WATCH_NOTE_MAX or self.NOTE_MAX)
+    if watch and note == "" then self:Print("Choose a reason or describe what happened."); return end
+    local T = self:GetTarget(key, full, true, watch)
     if not T then self:Print("Your guild hasn't loaded yet; try again in a moment."); return end
     local old = T.votes[self:MyKey()]
     local v = {
         by = self:MyName(),
-        note = self.CleanText(note),
+        note = note,
         t = self:Now(old and old.t, T.cleared and T.cleared.t),
     }
-    v.sig = self:SignVote(key, v)
+    local voteKey = self.VoteKey(key, watch)
+    v.sig = self:SignVote(voteKey, v)
     T.votes[self:MyKey()] = v
-    self:LedgerVote(key, full, v)
+    self:LedgerVote(voteKey, full, v)
+    if watch then
+        if ns.Sync then ns.Sync:BroadcastVote(T, v, true) end
+        self:Print("Saved your watch report on", self:Display(full) .. ".")
+        if self.RefreshUI then self:RefreshUI() end
+        return true
+    end
     if guid and not T.guid then T.guid = guid end
     if class and not T.class then T.class = class end
     self:Recalc(T)
@@ -1963,15 +2023,22 @@ function KOS:Mark(name, note, guid, class)
 end
 
 -- Remove *my* mark.
-function KOS:Unmark(name)
+function KOS:Unmark(name, watch)
     local key = self:Canonical(name)
-    local T = key and self:GetTarget(key)
+    local T = key and self:GetTarget(key, nil, false, watch)
     local old = T and T.votes[self:MyKey()]
     if not old or old.del then self:Print("You haven't marked", tostring(name) .. "."); return end
     local v = { by = self:MyName(), note = "", t = self:Now(old.t), del = true }
-    v.sig = self:SignVote(key, v)
+    local voteKey = self.VoteKey(key, watch)
+    v.sig = self:SignVote(voteKey, v)
     T.votes[self:MyKey()] = v
-    self:LedgerVote(key, T.n, v)
+    self:LedgerVote(voteKey, T.n, v)
+    if watch then
+        if ns.Sync then ns.Sync:BroadcastVote(T, v, true) end
+        self:Print("Removed your watch report on", self:Display(T.n) .. ".")
+        if self.RefreshUI then self:RefreshUI() end
+        return true
+    end
     self:Recalc(T)
     if ns.Sync then ns.Sync:BroadcastVote(T, v) end
     self:Print("Removed your mark on", self:Display(T.n) .. (T.on and (" (still " .. self:BountyTag(T) .. ")") or "."))
@@ -2972,14 +3039,22 @@ StaticPopupDialogs["UTU_SEASON"] = {
     OnAccept = function() KOS:NewSeason() end,
 }
 
-function KOS:AddTarget(note)
+function KOS:AddPlayer(name, note, watch)
     local info = self:UnitInfo("target")
-    if not info then self:Print("Target a player first."); return end
-    if note and note ~= "" then
-        self:Mark(info.full, note, info.guid, info.class)
-    else
-        self:PromptNote(info.full, info.guid, info.class)
+    if name and info and self:Canonical(name) ~= self:Canonical(info.full) then info = nil end
+    name = name or (info and info.full)
+    if not name then self:Print("Target a player first, or type their name."); return end
+    if info and info.hostile and watch then
+        self:Print("Use Wanted to mark opposing-faction players."); return
     end
+    watch = watch or (info and info.hostile == false)
+    local guid, class = info and info.guid, info and info.class
+    if strtrim(note or "") ~= "" then return self:Mark(name, note, guid, class, watch) end
+    return self:PromptNote(name, guid, class, watch)
+end
+
+function KOS:AddTarget(note)
+    return self:AddPlayer(nil, note)
 end
 
 ------------------------------------------------------------------------
@@ -2987,37 +3062,6 @@ end
 ------------------------------------------------------------------------
 
 local function popupEditBox(p) return p.editBox or p.EditBox end
-
-StaticPopupDialogs["UTU_NOTE"] = {
-    text = "Mark %s as Kill on Sight\nYour note (optional):",
-    button1 = ACCEPT or "Accept",
-    button2 = CANCEL or "Cancel",
-    hasEditBox = true,
-    maxLetters = KOS.NOTE_MAX,
-    editBoxWidth = 260,
-    timeout = 0,
-    whileDead = true,
-    hideOnEscape = true,
-    preferredIndex = 3,
-    OnShow = function(self)
-        local d = self.data
-        local T = d and KOS:GetTarget(KOS:Canonical(d.name))
-        local mine = KOS:MyVote(T)
-        local eb = popupEditBox(self)
-        eb:SetText(mine and mine.note or "")
-        eb:SetFocus()
-    end,
-    OnAccept = function(self)
-        local d = self.data
-        KOS:Mark(d.name, popupEditBox(self):GetText(), d.guid, d.class)
-    end,
-    EditBoxOnEnterPressed = function(eb)
-        local p = eb:GetParent()
-        KOS:Mark(p.data.name, eb:GetText(), p.data.guid, p.data.class)
-        p:Hide()
-    end,
-    EditBoxOnEscapePressed = function(eb) eb:GetParent():Hide() end,
-}
 
 StaticPopupDialogs["UTU_MUTE"] = {
     text = "Utu: mute which guildie's marks and sightings? (Just for you.)",
@@ -3055,12 +3099,12 @@ StaticPopupDialogs["UTU_ADDNAME"] = {
     OnShow = function(self) local eb = popupEditBox(self); eb:SetText(""); eb:SetFocus() end,
     OnAccept = function(self)
         local name = strtrim(popupEditBox(self):GetText())
-        if name ~= "" then C_Timer.After(0, function() KOS:PromptNote(name) end) end
+        if name ~= "" then C_Timer.After(0, function() KOS:AddPlayer(name) end) end
     end,
     EditBoxOnEnterPressed = function(eb)
         local name = strtrim(eb:GetText())
         eb:GetParent():Hide()
-        if name ~= "" then C_Timer.After(0, function() KOS:PromptNote(name) end) end
+        if name ~= "" then C_Timer.After(0, function() KOS:AddPlayer(name) end) end
     end,
     EditBoxOnEscapePressed = function(eb) eb:GetParent():Hide() end,
 }
@@ -3081,13 +3125,13 @@ StaticPopupDialogs["UTU_PARDON"] = {
     OnAccept = function(self) KOS:Pardon(self.data) end,
 }
 
-function KOS:PromptNote(name, guid, class)
+function KOS:PromptNote(name, guid, class, watch)
     local key, full = self:Canonical(name)
     if not key then self:Print("Not a valid character name:", tostring(name)); return end
-    local T = self:GetTarget(key)
-    local label = self:Display(full)
-    if T and T.on then label = label .. " (" .. self:BountyTag(T) .. ")" end
-    StaticPopup_Show("UTU_NOTE", label, nil, { name = full, guid = guid, class = class })
+    if key == self:MyKey() then self:Print("You can't mark yourself."); return end
+    local mine = self:MyVote(self:GetTarget(key, nil, false, watch))
+    self:ShowReasonPrompt(full, mine and mine.note or "", guid, class, watch)
+    return true
 end
 
 ------------------------------------------------------------------------
@@ -3104,29 +3148,41 @@ local function setupMenus()
     for _, tag in ipairs(tags) do
         pcall(Menu.ModifyMenu, tag, function(owner, root, ctx)
             if not ctx or KOS.IsSecret(ctx.name) or KOS.IsSecret(ctx.server) or KOS.IsSecret(ctx.unit) then return end
-            if not ctx.name then return end
-            local name = ctx.name
-            if ctx.server and ctx.server ~= "" and not name:find("-", 1, true) then name = name .. "-" .. ctx.server end
+            local info = ctx.unit and KOS:UnitInfo(ctx.unit)
+            local name = info and info.full or ctx.name
+            if type(name) ~= "string" then return end
+            if not info and ctx.server and ctx.server ~= "" and not name:find("-", 1, true) then
+                name = name .. "-" .. ctx.server
+            end
             local key = KOS:Canonical(name)
             if not key or key == KOS:MyKey() then return end
             -- guildies: mute or unmute their marks and sightings (just for you)
             local guildie = KOS:RankOf(name) ~= nil or (ctx.unit and KOS.Try(UnitIsInMyGuild, ctx.unit))
                 or tag == "MENU_UNIT_GUILD" or tag == "MENU_UNIT_COMMUNITIES_GUILD_MEMBER"
+            local opposing = (info and info.hostile)
+            if opposing == nil then opposing = tag == "MENU_UNIT_ENEMY_PLAYER" end
+            local friendly = not opposing and ((info and info.hostile == false) or guildie
+                or tag == "MENU_UNIT_PARTY" or tag == "MENU_UNIT_RAID_PLAYER" or tag == "MENU_UNIT_FRIEND")
+            local T = not friendly and KOS:GetTarget(key)
+            root:CreateDivider()
+            root:CreateTitle("Utu" .. ((T and T.on) and (" - " .. KOS:BountyTag(T)) or ""))
             if guildie and KOS:IsGuildList() then
-                root:CreateDivider()
-                root:CreateTitle("Utu")
                 if KOS:IsMuted(name) then
                     root:CreateButton("Unmute their marks", function() KOS:SetMuted(name, false) end)
                 else
                     root:CreateButton("Mute their marks", function() KOS:SetMuted(name, true) end)
                 end
-                return
             end
-            local info = ctx.unit and KOS:UnitInfo(ctx.unit)
+            if not opposing then
+                if KOS:MyVote(KOS:GetTarget(key, nil, false, true)) then
+                    root:CreateButton("Edit my watch report...", function() KOS:PromptNote(name, nil, nil, true) end)
+                    root:CreateButton("Remove my watch report", function() KOS:Unmark(name, true) end)
+                else
+                    root:CreateButton("Add to Watchlist...", function() KOS:PromptNote(name, nil, nil, true) end)
+                end
+            end
+            if friendly then return end
             local guid, class = info and info.guid, info and info.class
-            local T = KOS:GetTarget(key)
-            root:CreateDivider()
-            root:CreateTitle("Utu" .. ((T and T.on) and (" - " .. KOS:BountyTag(T)) or ""))
             if KOS:MyVote(T) then
                 root:CreateButton("Edit my note", function() KOS:PromptNote(name, guid, class) end)
                 root:CreateButton("Remove my mark", function() KOS:Unmark(name) end)
@@ -3154,10 +3210,12 @@ end
 
 local HELP = {
     "/kos - open the list",
-    "/kos add - mark your current target (asks for a note)",
+    "/kos add - add your current target with a reason",
     "/kos target [note] - mark your current target with a note",
     "/kos add Name [note] - mark a player by name (use quotes for names with spaces)",
     "/kos rm [Name] - remove your mark",
+    "/utu watch [Name] [reason] - report a same-faction player",
+    "/utu unwatch [Name] - remove your watch report",
     "/kos hate [Name] / unhate [Name] - flag a player who went over the line (just for you); target if no name",
     "/kos grudges - who has killed you, camped you, or is hated",
     "/kos mute Name / unmute Name - ignore a guildie's marks and sightings (just for you); /kos mute lists them",
@@ -3184,18 +3242,18 @@ local function onSlash(msg)
 
     if cmd == "" or cmd == "show" then
         KOS:ToggleUI()
-    elseif cmd == "add" or cmd == "mark" then
+    elseif cmd == "add" or cmd == "mark" or cmd == "watch" then
         -- names with spaces go in quotes: /kos add "kind eyes" camps the flight path
         local name, note = rest:match('^"(.-)"%s*(.-)$')
         if not name then name, note = rest:match("^(%S+)%s*(.-)$") end
-        if not name then KOS:AddTarget()
-        elseif note ~= "" then KOS:Mark(name, note)
-        else KOS:PromptNote(name) end
+        if cmd == "watch" and not name and not KOS:UnitFull("target") then KOS:ShowUI("watch")
+        else KOS:AddPlayer(name, note, cmd == "watch") end
     elseif cmd == "target" or cmd == "t" then
         KOS:AddTarget(rest)
-    elseif cmd == "rm" or cmd == "remove" or cmd == "unmark" then
+    elseif cmd == "rm" or cmd == "remove" or cmd == "unmark" or cmd == "unwatch" then
         if rest == "" then rest = KOS:UnitFull("target") or "" end
-        KOS:Unmark(rest)
+        rest = rest:match('^"(.-)"$') or rest
+        KOS:Unmark(rest, cmd == "unwatch")
     elseif cmd == "hate" or cmd == "unhate" then
         local name = rest:match('^"(.-)"') or rest
         local guid

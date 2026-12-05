@@ -8,6 +8,12 @@
 
 Open it with `/utu`, the minimap button, or the addons dropdown by the minimap. Settings are in the window.
 
+## Watchlist
+
+Use **Watchlist** for same-faction players you want a heads-up about. Type a character name or target them and click **Add to Watchlist**. You can also right-click a player and choose **Add to Watchlist**, or use `/utu watch Name`. Pick an editable reason such as **Ninja looting** or write what happened. `/utu add` routes your current target by faction and offers presets for Wanted marks too.
+
+Reports sync with guildies running 0.11.0 or later. Select someone in the Watchlist to see the reports and edit or remove yours. Reports expire on the same schedule as Wanted marks. Utu warns you in chat when a watched player whispers you, invites you, or appears in your party or raid. The warning uses the latest active reason from a guildie you haven't muted. Watchlist reports carry no bounty.
+
 ## Install with WowUp
 
 WowUp keeps Utu up to date for you.

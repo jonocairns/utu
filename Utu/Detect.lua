@@ -867,6 +867,49 @@ end)
 
 KOS:On("UPDATE_MOUSEOVER_UNIT", function() KOS:CheckUnit("mouseover", "mouseover", KOS.S.srcMouseover) end)
 
+-- Watchlist warnings are about interactions. Group roster changes also
+-- catch players you invite yourself and groups you join through someone else.
+local function warnWatched(name, action, recent, cooldown)
+    if KOS.IsSecret(name) then return end
+    local key = KOS:Canonical(name)
+    if not key or key == KOS:MyKey() then return end
+    local T = KOS:GetTarget(key, nil, false, true)
+    local note, by
+    if T then note, by = KOS:TopNote(T, true) end
+    if not by then return end
+    local now = GetTime()
+    if recent then
+        if recent[key] and now - recent[key] < cooldown then return end
+        recent[key] = now
+    end
+    KOS:Print("|cffffc060Watchlist|r", KOS:Display(T.n) .. " " .. action .. ".",
+        note .. " (" .. KOS:Display(by) .. ")")
+end
+
+local whispers, invites = {}, {}
+KOS:On("CHAT_MSG_WHISPER", function(_, sender) warnWatched(sender, "whispered you", whispers, 30) end)
+KOS:On("PARTY_INVITE_REQUEST", function(sender) warnWatched(sender, "invited you to a group", invites, 10) end)
+
+local grouped = {}
+local function checkGroup()
+    local count = KOS.Try(GetNumGroupMembers)
+    if type(count) ~= "number" then return end
+    local raid = KOS.Try(IsInRaid)
+    if raid == nil then return end
+    local current = {}
+    for i = 1, raid and count or (count - 1) do
+        local info = KOS:UnitInfo((raid and "raid" or "party") .. i)
+        local key = info and KOS:Canonical(info.full)
+        if key and not current[key] then
+            current[key] = true
+            if not grouped[key] and info.hostile ~= true then warnWatched(info.full, "is in your group") end
+        end
+    end
+    grouped = current
+end
+KOS:On("GROUP_ROSTER_UPDATE", checkGroup)
+KOS:On("PLAYER_ENTERING_WORLD", checkGroup)
+
 if KOS.caps.combatLog then
     if not KOS:On("COMBAT_LOG_EVENT_UNFILTERED", onCombatLog) then KOS.caps.combatLog = false end
 end

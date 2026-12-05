@@ -213,6 +213,7 @@ function H.newClient(name, opts)
     c.noWorldMap = opts.noWorldMap
 
     local env = setmetatable({}, { __index = base })
+    env.Menu = opts.menu
     if opts.bit then env.bit = opts.bit end
     if opts.normalizedRealm ~= nil then env.GetNormalizedRealmName = function() return opts.normalizedRealm end end
     if opts.realm ~= nil then env.GetRealmName = function() return opts.realm end end
@@ -330,6 +331,7 @@ function H.newClient(name, opts)
         return a == b
     end
     env.UnitExists = function(unit) return unit == "player" or c.units[unit] ~= nil end
+    env.GetNumGroupMembers = function() return c.groupSize or 0 end
     env.UnitFactionGroup = function(unit)
         if unit == "player" then return "Alliance" end
         local u = c.units[unit]

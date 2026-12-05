@@ -1,6 +1,10 @@
 -- Generated from CHANGELOG.md by build.sh; edit that instead.
 local _, ns = ...
 ns.KOS.CHANGES = {
+    { "0.11.0", {
+        "|cffffd100Same-faction Watchlist.|r Report loot disputes, harassment or other incidents from the new tab, a player's right-click menu, or /utu watch Name. Updated guildies share reports. Utu shows a quiet chat warning with the reason when a watched player whispers you, invites you, or joins your group.",
+        "|cffffd100Quick reasons.|r Choose an editable preset such as |cffffd100Ninja looting|r for Watchlist reports or |cffffd100Corpse camping|r for Wanted marks, or type your own reason.",
+    } },
     { "0.10.4", {
         "|cffffd100Spotted tracker redesign:|r each sighting is now two lines, name and bounty, then place and who saw them. Sightings in your subzone are listed first in red. Left-click the ✕ to clear the list, right-click to snooze it for 15 minutes. Sightings in your subzone still show while snoozed.",
     } },
