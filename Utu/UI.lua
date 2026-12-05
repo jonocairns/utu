@@ -2,6 +2,7 @@
 -- commands are just shortcuts.
 --   Wanted    the list, with an add form and a detail pane per player
 --   Watchlist same-faction players and the reasons guildies reported them
+--   Recent    players seen this session, with actions for either faction
 --   Hunters   your rank card + the season leaderboard
 --   Guilds    enemy guilds, their bounty level and the war ledger
 --   Activity  every guild event (chat only gets the important ones)
@@ -641,6 +642,124 @@ local function refreshWatch()
 end
 
 ------------------------------------------------------------------------
+-- Recent
+------------------------------------------------------------------------
+
+local RECENT_PAGE_SIZE = 20
+local recent = { faction = "both", page = 1 }
+local recentSources = { nameplate = "Nearby", mouseover = "Mouseover", target = "Targeted", group = "Grouped" }
+
+local function openRecentPlayer(row)
+    KOS:PromptNote(row.full, row.guid, row.class, not row.hostile)
+end
+
+local function recentPage(page)
+    recent.page = page
+    recent.list:ScrollToTop()
+    KOS:RefreshUI()
+end
+
+local function buildRecent()
+    local p = newPage("recent")
+    recent.search = Edit(p, 158, "Search names or places")
+    recent.search:SetPoint("TOPLEFT", 20, -6)
+    recent.search:SetScript("OnTextChanged", function(self)
+        self.ph:SetShown(self:GetText() == "")
+        if recent.list then recentPage(1) end
+    end)
+    recent.search:SetScript("OnEnterPressed", recent.search.ClearFocus)
+
+    recent.factions = {}
+    local previous = recent.search
+    for _, option in ipairs({ { "both", "Both", 54 }, { "same", "Same faction", 100 },
+        { "opposing", "Opposing faction", 120 } }) do
+        local key, label, width = unpack(option)
+        local b = Button(p, label, width, function()
+            recent.faction = key
+            recentPage(1)
+        end)
+        b:SetPoint("LEFT", previous, "RIGHT", 6, 0)
+        recent.factions[key], previous = b, b
+    end
+    recent.interacted = CreateFrame("CheckButton", nil, p, "UICheckButtonTemplate")
+    recent.interacted:SetSize(22, 22)
+    recent.interacted:SetPoint("LEFT", previous, "RIGHT", 8, 0)
+    recent.interacted:SetChecked(false)
+    recent.interacted:SetScript("OnClick", function() recentPage(1) end)
+    local label = Text(p)
+    label:SetPoint("LEFT", recent.interacted, "RIGHT", 2, 0)
+    label:SetWidth(104)
+    label:SetWordWrap(false)
+    label:SetText("Targets & group")
+
+    recent.next = Button(p, "Next", 52, function() recentPage(recent.page + 1) end)
+    recent.next:SetPoint("TOPRIGHT", -14, -5)
+    recent.pageText = Text(p, "GameFontDisableSmall", "CENTER")
+    recent.pageText:SetPoint("RIGHT", recent.next, "LEFT", -3, 0)
+    recent.pageText:SetWidth(54)
+    recent.pageText:SetWordWrap(false)
+    recent.prev = Button(p, "Prev", 52, function() recentPage(recent.page - 1) end)
+    recent.prev:SetPoint("RIGHT", recent.pageText, "LEFT", -3, 0)
+
+    recent.list = List(p, 10, -36, W - 20, H + TOP - 28 - 44, 40, function(r)
+        r.action = Button(r, "", 132, function() openRecentPlayer(r.item) end)
+        r.action:SetPoint("RIGHT", -8, 0)
+        r.title = Text(r, "GameFontNormal")
+        r.title:SetPoint("TOPLEFT", 8, -5)
+        r.title:SetPoint("RIGHT", r.action, "LEFT", -8, 0)
+        r.title:SetWordWrap(false)
+        r.sub = Text(r, "GameFontHighlightSmall")
+        r.sub:SetPoint("BOTTOMLEFT", 8, 5)
+        r.sub:SetPoint("RIGHT", r.action, "LEFT", -8, 0)
+        r.sub:SetWordWrap(false)
+    end, function(r, row)
+        local watchlist = not row.hostile
+        local faction = watchlist and "|cff74c7ffSame faction|r" or "|cffff8c73Opposing faction|r"
+        r.title:SetText(classColor(row.class) .. KOS:Display(row.full) .. "|r")
+        local minutes = math.floor((recent.now - row.at) / 60)
+        local ago = minutes > 0 and (minutes .. "m ago") or "just now"
+        local place = row.zone and row.zone ~= "" and (" · " .. row.zone) or ""
+        r.sub:SetText(faction .. " · " .. recentSources[row.source] .. place .. " · " .. ago)
+        local mine = KOS:MyVote(KOS:GetTarget(row.key, nil, false, watchlist))
+        r.action:SetText(watchlist and (mine and "Edit my report" or "Add to Watchlist")
+            or (mine and "Edit my mark" or "Mark as Wanted"))
+    end, openRecentPlayer)
+end
+
+function KOS.RecentWidgets() return recent end -- for tests
+
+local function refreshRecent()
+    local filter = strtrim(recent.search:GetText() or ""):lower()
+    local interacted = recent.interacted:GetChecked()
+    local rows, now = KOS:RecentPlayers()
+    local matches = {}
+    for _, row in ipairs(rows) do
+        local faction = recent.faction == "both" or row.hostile == (recent.faction == "opposing")
+        if faction and (not interacted or row.interacted)
+            and (row.full:lower():find(filter, 1, true) or (row.zone and row.zone:lower():find(filter, 1, true))) then
+            matches[#matches + 1] = row
+        end
+    end
+    local pageCount = math.max(1, math.ceil(#matches / RECENT_PAGE_SIZE))
+    recent.page = math.max(1, math.min(recent.page, pageCount))
+    local first = (recent.page - 1) * RECENT_PAGE_SIZE + 1
+    local displayed = {}
+    for i = first, math.min(first + RECENT_PAGE_SIZE - 1, #matches) do
+        displayed[#displayed + 1] = matches[i]
+    end
+    recent.now = now
+    recent.list:Update(displayed)
+    recent.list.empty:SetText(#rows == 0 and "No players seen in the last 20 minutes." or "No players match these filters.")
+    for faction, button in pairs(recent.factions) do button:SetEnabled(faction ~= recent.faction) end
+    recent.prev:SetShown(pageCount > 1)
+    recent.next:SetShown(pageCount > 1)
+    recent.pageText:SetShown(pageCount > 1)
+    recent.prev:SetEnabled(recent.page > 1)
+    recent.next:SetEnabled(recent.page < pageCount)
+    recent.pageText:SetText(recent.page .. " / " .. pageCount)
+end
+
+------------------------------------------------------------------------
 -- Hunters
 ------------------------------------------------------------------------
 
@@ -1101,7 +1220,7 @@ end
 ------------------------------------------------------------------------
 
 local REFRESH = {
-    wanted = refreshWanted, watch = refreshWatch, hunters = refreshHunters, guilds = refreshGuilds,
+    wanted = refreshWanted, watch = refreshWatch, recent = refreshRecent, hunters = refreshHunters, guilds = refreshGuilds,
     activity = refreshActivity, settings = function() settingsRefresh() end, officer = refreshOfficer,
 }
 
@@ -1181,6 +1300,7 @@ local function build()
 
     addTab("wanted", "Wanted")
     addTab("watch", "Watchlist")
+    addTab("recent", "Recent")
     addTab("hunters", "Hunters")
     addTab("guilds", "Guilds")
     addTab("activity", "Activity")
@@ -1189,6 +1309,7 @@ local function build()
 
     buildWanted()
     buildWatch()
+    buildRecent()
     buildHunters()
     buildGuilds()
     buildActivity()

@@ -24,15 +24,71 @@ local function zoneString()
 end
 KOS.ZoneString = zoneString
 
+-- Session-only history. Targets and group members have their own capacity,
+-- and each faction has its own queues so city nameplates can't fill them all.
+local RECENT_AGE, RECENT_REPEAT = 20 * 60, 15
+local NEARBY_LIMIT, INTERACTED_LIMIT = 40, 20
+local recentByName = {}
+local recentByFaction = {
+    [false] = { nearby = {}, interacted = {} },
+    [true] = { nearby = {}, interacted = {} },
+}
+
+local function recentQueue(hostile, interacted)
+    local faction = recentByFaction[hostile]
+    return interacted and faction.interacted or faction.nearby
+end
+
+local function observeRecent(info, source, key, full)
+    if info.hostile == nil or key == KOS:MyKey() then return end
+    local now = GetTime()
+    local previous = recentByName[key]
+    local interacted = source == "target" or source == "group"
+    if previous then
+        local age = now - previous.at
+        if previous.hostile == info.hostile and age < RECENT_REPEAT and (not interacted or previous.interacted) then return end
+        local oldQueue = recentQueue(previous.hostile, previous.interacted)
+        for i, row in ipairs(oldQueue) do
+            if row == previous then table.remove(oldQueue, i); break end
+        end
+        interacted = interacted or (previous.interacted and age < RECENT_AGE)
+    end
+    local row = {
+        key = key, full = full, guid = info.guid or (previous and previous.guid),
+        class = info.class or (previous and previous.class), hostile = info.hostile,
+        at = now, source = source, interacted = interacted, zone = source ~= "group" and zoneString() or nil,
+    }
+    local queue = recentQueue(row.hostile, row.interacted)
+    queue[#queue + 1] = row
+    recentByName[key] = row
+    if #queue > (interacted and INTERACTED_LIMIT or NEARBY_LIMIT) then
+        recentByName[table.remove(queue, 1).key] = nil
+    end
+end
+
+function KOS:RecentPlayers()
+    local rows, now = {}, GetTime()
+    for _, row in pairs(recentByName) do
+        if now - row.at < RECENT_AGE then rows[#rows + 1] = row end
+    end
+    table.sort(rows, function(a, b)
+        if a.at ~= b.at then return a.at > b.at end
+        return a.key < b.key
+    end)
+    return rows, now
+end
+
 -- Levels and GUIDs of players we've seen as units. The combat log and
 -- honour messages carry names only.
 local levelCache, nameGUID, cacheCount = {}, {}, 0
 -- Enemy players seen as units lately (any unit, not only ones on me):
 -- key -> { full, guid, level, class, at }. A fallback for the death prompt.
 local seenHostile, seenCount = {}, 0
-local function remember(info)
-    if not info or not info.guid then return end
-    local key = KOS:Canonical(info.full)
+local function remember(info, source)
+    if not info or (not source and not info.guid) then return end
+    local key, full = KOS:Canonical(info.full)
+    if source and key then observeRecent(info, source, key, full) end
+    if not info.guid then return end
     if key and nameGUID[key] == nil then
         cacheCount = cacheCount + 1
         if cacheCount > 2000 then wipe(levelCache); wipe(nameGUID); cacheCount = 0 end
@@ -269,7 +325,7 @@ end
 function KOS:CheckUnit(unit, how, alertEnabled)
     local info = self:UnitInfo(unit)
     if not info then return end
-    remember(info)
+    remember(info, how ~= "nameplate" and how or nil)
     local T, key, full, unitKey = self:ResolveUnit(unit, info)
     if not T then return end
     if not T.virtual then
@@ -847,7 +903,7 @@ local function plateAdded(unit, retry)
         end
         return
     end
-    remember(info) -- any player: needed for "bully" help calls
+    remember(info, "nameplate") -- any player: needed for "bully" help calls
     if KOS:UpdatePlate(unit) then KOS:CheckUnit(unit, "nameplate", KOS.S.srcNameplate) end
 end
 
@@ -890,7 +946,7 @@ local whispers, invites = {}, {}
 KOS:On("CHAT_MSG_WHISPER", function(_, sender) warnWatched(sender, "whispered you", whispers, 30) end)
 KOS:On("PARTY_INVITE_REQUEST", function(sender) warnWatched(sender, "invited you to a group", invites, 10) end)
 
-local grouped = {}
+local grouped = {} -- key -> whether we could read their faction since they joined
 local function checkGroup()
     local count = KOS.Try(GetNumGroupMembers)
     if type(count) ~= "number" then return end
@@ -899,10 +955,14 @@ local function checkGroup()
     local current = {}
     for i = 1, raid and count or (count - 1) do
         local info = KOS:UnitInfo((raid and "raid" or "party") .. i)
-        local key = info and KOS:Canonical(info.full)
-        if key and not current[key] then
-            current[key] = true
-            if not grouped[key] and info.hostile ~= true then warnWatched(info.full, "is in your group") end
+        if info then
+            local key, full = KOS:Canonical(info.full)
+            if key and current[key] == nil then
+                local previous, readable = grouped[key], info.hostile ~= nil
+                current[key] = readable or previous == true
+                if readable and not previous then observeRecent(info, "group", key, full) end
+                if previous == nil and info.hostile ~= true then warnWatched(info.full, "is in your group") end
+            end
         end
     end
     grouped = current

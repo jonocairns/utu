@@ -14,6 +14,12 @@ Use **Watchlist** for same-faction players you want a heads-up about. Type a cha
 
 Reports sync with guildies running 0.11.0 or later. Select someone in the Watchlist to see the reports and edit or remove yours. Reports expire on the same schedule as Wanted marks. Utu warns you in chat when a watched player whispers you, invites you, or appears in your party or raid. The warning uses the latest active reason from a guildie you haven't muted. Watchlist reports carry no bounty.
 
+## Recent players
+
+Open **Recent** or type `/utu recent` to find named players Utu saw through nameplates, mouseover, targeting, or your group roster. Search by name or place, filter by faction, or select **Targets & group**. Each row opens the appropriate reason picker, even when the player has left.
+
+The history stays on your client for this session. It keeps up to 60 players per faction from the last 20 minutes, with 20 slots per faction reserved for targets and group members.
+
 ## Install with WowUp
 
 WowUp keeps Utu up to date for you.

@@ -1,6 +1,9 @@
 -- Generated from CHANGELOG.md by build.sh; edit that instead.
 local _, ns = ...
 ns.KOS.CHANGES = {
+    { "0.12.0", {
+        "|cffffd100Recent players.|r Open the |cffffd100Recent|r tab or type /utu recent to find players you saw in the last 20 minutes. Filter by faction, name, place, or targets and group members. Add a Watchlist report or Wanted mark even after they've left. The history is private to your session and keeps space for targets and group members in busy cities.",
+    } },
     { "0.11.0", {
         "|cffffd100Same-faction Watchlist.|r Report loot disputes, harassment or other incidents from the new tab, a player's right-click menu, or /utu watch Name. Updated guildies share reports. Utu shows a quiet chat warning with the reason when a watched player whispers you, invites you, or joins your group.",
         "|cffffd100Quick reasons.|r Choose an editable preset such as |cffffd100Ninja looting|r for Watchlist reports or |cffffd100Corpse camping|r for Wanted marks, or type your own reason.",

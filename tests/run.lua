@@ -3036,5 +3036,176 @@ test("Watchlist signed reasons fit the wire with the longest Forever names", fun
     assert(a.KOS:VerifyVote(it))
 end)
 
+test("Recent records both factions with safe names and throttled repeat sightings", function()
+    H.forever = true
+    local a = H.newClient("Alice")
+    H.advance(20)
+    a.zone = "Stormwind City"
+    a.KOS.S.srcNameplate, a.KOS.S.srcTarget, a.KOS.S.srcMouseover = false, false, false
+    local sent = #H.sent
+    a.units.nameplate1 = { name = "Kind", realm = "Eyes", faction = "Alliance" }
+    H.fire(a, "NAME_PLATE_UNIT_ADDED", "nameplate1")
+    local rows = a.KOS:RecentPlayers()
+    eq(#rows, 1)
+    eq(rows[1].full, "Kind Eyes-Forever")
+    eq(rows[1].hostile, false)
+    eq(rows[1].source, "nameplate")
+    eq(rows[1].interacted, false)
+    eq(rows[1].zone, "Stormwind City - Booty Bay")
+
+    H.advance(1)
+    a.units.target = a.units.nameplate1
+    H.fire(a, "PLAYER_TARGET_CHANGED")
+    rows = a.KOS:RecentPlayers()
+    eq(#rows, 1, "targeting someone promotes their existing row")
+    eq(rows[1].source, "target")
+    assert(rows[1].interacted)
+    local at = rows[1].at
+    H.advance(5)
+    H.fire(a, "NAME_PLATE_UNIT_ADDED", "nameplate1")
+    rows = a.KOS:RecentPlayers()
+    eq(rows[1].at, at, "repeat sights stay quiet for 15 seconds")
+    H.advance(11)
+    H.fire(a, "NAME_PLATE_UNIT_ADDED", "nameplate1")
+    rows = a.KOS:RecentPlayers()
+    assert(rows[1].at > at)
+    assert(rows[1].interacted, "a passive sighting preserves the interaction")
+
+    H.advance(1)
+    a.units.mouseover = { name = "Gankdude", faction = "Horde" }
+    H.fire(a, "UPDATE_MOUSEOVER_UNIT")
+    for _, u in ipairs({ { name = "Alice", faction = "Alliance" }, { name = H.SECRET },
+        { name = "Hiddenfaction", faction = H.SECRET } }) do
+        a.units.target = u
+        H.fire(a, "PLAYER_TARGET_CHANGED")
+    end
+    rows = a.KOS:RecentPlayers()
+    eq(#rows, 2, "self and secret or unknown identities are skipped")
+    eq(rows[1].full, "Gankdude-Forever")
+    eq(rows[1].hostile, true)
+    eq(rows[1].source, "mouseover")
+    eq(#H.sent, sent, "recent sightings aren't shared")
+    eq(#a.raidWarnings, 0)
+    assert(not next(a.KOS:Targets()) and not next(a.KOS:Watchlist()))
+    noErrors(a)
+end)
+
+local function letterSuffix(i)
+    return string.char(97 + math.floor((i - 1) / 26), 97 + (i - 1) % 26)
+end
+
+test("Recent retains targets and group mates during city churn with separate faction caps", function()
+    local a = H.newClient("Alice")
+    a.zone = "Stormwind City"
+    for i = 1, 21 do
+        a.units.target = { name = "Target" .. letterSuffix(i), faction = "Alliance" }
+        H.fire(a, "PLAYER_TARGET_CHANGED")
+    end
+    a.groupSize = 2
+    a.units.party1 = { name = "Partyfriend", faction = "Alliance" }
+    H.fire(a, "GROUP_ROSTER_UPDATE")
+    for i = 1, 21 do
+        a.units.target = { name = "EnemyTarget" .. letterSuffix(i), faction = "Horde" }
+        H.fire(a, "PLAYER_TARGET_CHANGED")
+    end
+    a.units.target = { name = "Gankdude", faction = "Horde" }
+    H.fire(a, "PLAYER_TARGET_CHANGED")
+    for i = 1, 65 do
+        a.units.nameplate1 = { name = "Ally" .. letterSuffix(i), faction = "Alliance" }
+        H.fire(a, "NAME_PLATE_UNIT_ADDED", "nameplate1")
+        a.units.nameplate1 = { name = "Enemy" .. letterSuffix(i), faction = "Horde" }
+        H.fire(a, "NAME_PLATE_UNIT_ADDED", "nameplate1")
+    end
+    local same, opposing, found = 0, 0, {}
+    for _, row in ipairs(a.KOS:RecentPlayers()) do
+        if row.hostile then opposing = opposing + 1 else same = same + 1 end
+        found[row.key] = row
+    end
+    eq(same, 60, "40 nearby and 20 targets or group members")
+    eq(opposing, 60, "same capacity for the opposing faction")
+    eq(found["partyfriend-forever"].source, "group")
+    eq(found["partyfriend-forever"].zone, nil, "group members can be anywhere")
+    assert(found["gankdude-forever"].interacted)
+    eq(found["targetab-forever"], nil, "oldest interactions are evicted first")
+    assert(found["targetac-forever"])
+    eq(found["allyay-forever"], nil, "oldest nearby sightings are evicted first")
+    assert(found["allyaz-forever"])
+    noErrors(a)
+
+    local at = found["partyfriend-forever"].at
+    H.advance(16)
+    H.fire(a, "GROUP_ROSTER_UPDATE")
+    for _, row in ipairs(a.KOS:RecentPlayers()) do
+        if row.key == "partyfriend-forever" then eq(row.at, at, "unchanged rosters don't bump teammates") end
+    end
+
+    local b = H.newClient("Bob")
+    eq(#b.KOS:RecentPlayers(), 0)
+    H.advance(1201, 1)
+    eq(#a.KOS:RecentPlayers(), 0, "entries expire after 20 minutes")
+    H.fire(a, "PLAYER_TARGET_CHANGED")
+    eq(#a.KOS:RecentPlayers(), 1)
+    a = H.relogin(a)
+    eq(#a.KOS:RecentPlayers(), 0, "history lives only in this login")
+end)
+
+test("Recent filters, pages and opens the right reason picker after the player is gone", function()
+    H.forever = true
+    local a = H.newClient("Alice")
+    for i = 1, 21 do
+        a.units.nameplate1 = { name = "Ally" .. letterSuffix(i), faction = "Alliance" }
+        H.fire(a, "NAME_PLATE_UNIT_ADDED", "nameplate1")
+    end
+    a.units.target = { name = "Kind", realm = "Eyes", faction = "Alliance" }
+    H.fire(a, "PLAYER_TARGET_CHANGED")
+    H.advance(1)
+    a.zone = "Duskwood"
+    a.units.target = { name = "Gankdude", faction = "Horde", guid = "Player-1-100", class = "ROGUE" }
+    H.fire(a, "PLAYER_TARGET_CHANGED")
+    a.units.target = nil
+
+    H.slash(a, "recent")
+    local w = a.KOS.RecentWidgets()
+    eq(w.list.rows[1].item.full, "Gankdude-Forever", "most recent first")
+    eq(w.pageText:GetText(), "1 / 2")
+    eq(#w.list.rows, 20, "reuse at most a page of row widgets")
+    w.next.scripts.OnClick()
+    eq(w.pageText:GetText(), "2 / 2")
+    eq(w.list.rows[4]:IsShown(), false)
+    w.factions.opposing.scripts.OnClick()
+    eq(w.page, 1)
+    eq(w.list.rows[2]:IsShown(), false)
+    eq(w.list.rows[1].action:GetText(), "Mark as Wanted")
+    w.list.rows[1].action.scripts.OnClick()
+    local prompt = a.KOS.ReasonWidgets()
+    eq(prompt.data.name, "Gankdude-Forever")
+    eq(prompt.data.guid, "Player-1-100")
+    eq(prompt.data.class, "ROGUE")
+    eq(prompt.data.watch, false)
+    prompt.presets[1].scripts.OnClick(prompt.presets[1])
+    prompt.save.scripts.OnClick()
+    eq(w.list.rows[1].action:GetText(), "Edit my mark")
+    eq(a.KOS:TopNote(T_(a, "Gankdude")), "Ganked me")
+
+    w.factions.both.scripts.OnClick()
+    w.search:SetText("duskWOOD")
+    w.search.scripts.OnTextChanged(w.search)
+    eq(w.list.rows[1].item.full, "Gankdude-Forever")
+    eq(w.list.rows[2]:IsShown(), false, "filter searches places")
+    w.search:SetText("")
+    w.factions.same.scripts.OnClick()
+    w.interacted:SetChecked(true)
+    w.interacted.scripts.OnClick()
+    eq(w.list.rows[1].item.full, "Kind Eyes-Forever")
+    eq(w.list.rows[2]:IsShown(), false, "interaction filter hides passive sightings")
+    eq(w.list.rows[1].action:GetText(), "Add to Watchlist")
+    w.list.rows[1].scripts.OnClick(w.list.rows[1])
+    eq(prompt.data.watch, true)
+    prompt.presets[1].scripts.OnClick(prompt.presets[1])
+    prompt.save.scripts.OnClick()
+    eq(w.list.rows[1].action:GetText(), "Edit my report")
+    eq(a.KOS:TopNote(watched(a, "Kind Eyes")), "Ninja looting")
+end)
+
 print(string.format("\n%d passed, %d failed", passed, failed))
 os.exit(failed == 0 and 0 or 1)

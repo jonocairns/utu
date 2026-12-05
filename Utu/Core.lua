@@ -3216,6 +3216,7 @@ local HELP = {
     "/kos rm [Name] - remove your mark",
     "/utu watch [Name] [reason] - report a same-faction player",
     "/utu unwatch [Name] - remove your watch report",
+    "/utu recent - open the recent player history",
     "/kos hate [Name] / unhate [Name] - flag a player who went over the line (just for you); target if no name",
     "/kos grudges - who has killed you, camped you, or is hated",
     "/kos mute Name / unmute Name - ignore a guildie's marks and sightings (just for you); /kos mute lists them",
@@ -3242,6 +3243,8 @@ local function onSlash(msg)
 
     if cmd == "" or cmd == "show" then
         KOS:ToggleUI()
+    elseif cmd == "recent" then
+        KOS:ShowUI("recent")
     elseif cmd == "add" or cmd == "mark" or cmd == "watch" then
         -- names with spaces go in quotes: /kos add "kind eyes" camps the flight path
         local name, note = rest:match('^"(.-)"%s*(.-)$')

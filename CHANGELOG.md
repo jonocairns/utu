@@ -5,6 +5,9 @@ Newest first. Each `## version` section becomes that version's GitHub release no
 bullets short and written for players. `./build.sh` checks that the top section
 matches the version in `Utu/Utu.toc`.
 
+## 0.12.0
+- **Recent players.** Open the **Recent** tab or type `/utu recent` to find players you saw in the last 20 minutes. Filter by faction, name, place, or targets and group members. Add a Watchlist report or Wanted mark even after they've left. The history is private to your session and keeps space for targets and group members in busy cities.
+
 ## 0.11.0
 - **Same-faction Watchlist.** Report loot disputes, harassment or other incidents from the new tab, a player's right-click menu, or `/utu watch Name`. Updated guildies share reports. Utu shows a quiet chat warning with the reason when a watched player whispers you, invites you, or joins your group.
 - **Quick reasons.** Choose an editable preset such as **Ninja looting** for Watchlist reports or **Corpse camping** for Wanted marks, or type your own reason.
