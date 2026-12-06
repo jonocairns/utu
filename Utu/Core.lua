@@ -1126,7 +1126,12 @@ function KOS:MergeVote(key, full, v, guid, class, watch)
         and (cur.note or "") == (v.note or "") then
         cur.sig = KOS.CleanSig(v.sig) -- same revision, relayed with its author's tag
     end
-    if cur and cur.t >= v.t then return false end
+    if cur and cur.t == v.t and watch then
+        -- Two watch revisions with the same timestamp: every client keeps the
+        -- same one (a removal, else the later reason) so guildies agree.
+        local curDel, newDel = cur.del and 1 or 0, v.del and 1 or 0
+        if newDel < curDel or (newDel == curDel and (v.note or "") <= (cur.note or "")) then return false end
+    elseif cur and cur.t >= v.t then return false end
     T.votes[rkey] = { by = v.by, note = v.note or "", t = v.t, del = v.del or nil, sig = KOS.CleanSig(v.sig) }
     if not watch then
         self:Recalc(T)
@@ -3044,10 +3049,13 @@ function KOS:AddPlayer(name, note, watch)
     if name and info and self:Canonical(name) ~= self:Canonical(info.full) then info = nil end
     name = name or (info and info.full)
     if not name then self:Print("Target a player first, or type their name."); return end
-    if info and info.hostile and watch then
+    -- Without a readable target, fall back to the faction Recent saw them as.
+    local hostile = info and info.hostile
+    if hostile == nil and self.RecentHostile then hostile = self:RecentHostile(name) end
+    if hostile and watch then
         self:Print("Use Wanted to mark opposing-faction players."); return
     end
-    watch = watch or (info and info.hostile == false)
+    watch = watch or hostile == false
     local guid, class = info and info.guid, info and info.class
     if strtrim(note or "") ~= "" then return self:Mark(name, note, guid, class, watch) end
     return self:PromptNote(name, guid, class, watch)

@@ -5,6 +5,12 @@ Newest first. Each `## version` section becomes that version's GitHub release no
 bullets short and written for players. `./build.sh` checks that the top section
 matches the version in `Utu/Utu.toc`.
 
+## 0.12.1
+- **Right list by name:** `/utu watch Name` and `/utu add Name` use the faction from the Recent tab when you have no target, so enemies go to Wanted and allies to the Watchlist.
+- **Recent stays accurate:** players stay under **Targets & group** for 20 minutes after you last targeted or grouped with them, not after you last walked past them. Targeting a new teammate now records where you are.
+- **No repeat group warnings:** a watched player no longer triggers a second warning when their party slot briefly fails to load.
+- **Watchlist reasons agree:** guildies now keep the same reason when two edits to a report arrive with the same timestamp.
+
 ## 0.12.0
 - **Recent players.** Open the **Recent** tab or type `/utu recent` to find players you saw in the last 20 minutes. Filter by faction, name, place, or targets and group members. Add a Watchlist report or Wanted mark even after they've left. The history is private to your session and keeps space for targets and group members in busy cities.
 

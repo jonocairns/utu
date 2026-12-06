@@ -3149,6 +3149,110 @@ test("Recent retains targets and group mates during city churn with separate fac
     eq(#a.KOS:RecentPlayers(), 0, "history lives only in this login")
 end)
 
+test("Recent keeps interactions for 20 minutes from the last target, not the last sighting", function()
+    local a = H.newClient("Alice")
+    a.zone = "Stormwind City"
+    a.units.target = { name = "Kindeyes", faction = "Alliance" }
+    H.fire(a, "PLAYER_TARGET_CHANGED")
+    a.units.target = nil
+    a.units.nameplate1 = { name = "Kindeyes", faction = "Alliance" }
+    local function row()
+        for _, r in ipairs(a.KOS:RecentPlayers()) do if r.key == "kindeyes-forever" then return r end end
+    end
+    for _ = 1, 80 do
+        H.advance(16, 16)
+        H.fire(a, "NAME_PLATE_UNIT_ADDED", "nameplate1")
+    end
+    assert(row(), "passive sightings keep the row")
+    eq(row().interacted, false, "passive sightings don't extend Targets & group")
+    eq(row().source, "nameplate")
+
+    -- a teammate's row has no place; targeting them right away adds one
+    a.groupSize = 2
+    a.units.party1 = { name = "Partyfriend", faction = "Alliance" }
+    H.fire(a, "GROUP_ROSTER_UPDATE")
+    H.advance(3)
+    a.units.target = a.units.party1
+    H.fire(a, "PLAYER_TARGET_CHANGED")
+    for _, r in ipairs(a.KOS:RecentPlayers()) do
+        if r.key == "partyfriend-forever" then
+            eq(r.source, "target")
+            eq(r.zone, "Stormwind City - Booty Bay")
+            assert(r.interacted)
+        end
+    end
+    noErrors(a)
+end)
+
+test("Watch and add use the faction Recent saw when there's no target", function()
+    local a = H.newClient("Alice")
+    H.advance(20)
+    a.units.nameplate1 = { name = "Gankdude", faction = "Horde" }
+    H.fire(a, "NAME_PLATE_UNIT_ADDED", "nameplate1")
+    a.units.nameplate1 = { name = "Kindeyes", faction = "Alliance" }
+    H.fire(a, "NAME_PLATE_UNIT_ADDED", "nameplate1")
+    a.units.nameplate1 = nil
+    H.slash(a, "watch Gankdude Ninja looting")
+    assert(H.chatContains(a, "Use Wanted to mark opposing-faction players."))
+    eq(watched(a, "Gankdude"), nil)
+    H.slash(a, "add Kindeyes Ninja looting")
+    eq(a.KOS:TopNote(watched(a, "Kindeyes")), "Ninja looting")
+    eq(T_(a, "Kindeyes"), nil, "same-faction players go to the Watchlist")
+    H.slash(a, "watch Strangername Harassment")
+    eq(a.KOS:TopNote(watched(a, "Strangername")), "Harassment", "unseen names are taken as given")
+    noErrors(a)
+end)
+
+test("Watchlist doesn't warn again when a group slot is briefly unreadable", function()
+    local a, b = H.newClient("Alice"), H.newClient("Bob")
+    H.advance(20)
+    H.slash(b, "watch Kindeyes Took the reserved ring")
+    H.advance(3)
+    local friend = { name = "Kindeyes", faction = "Alliance" }
+    a.units.party1, a.units.party2, a.groupSize = friend, { name = "Otherfriend", faction = "Alliance" }, 3
+    H.fire(a, "GROUP_ROSTER_UPDATE")
+    assert(H.chatContains(a, "Kindeyes is in your group."))
+    local n = #a.chat
+    a.units.party1 = { name = "Unknown" }
+    H.fire(a, "GROUP_ROSTER_UPDATE")
+    a.units.party1 = friend
+    H.fire(a, "GROUP_ROSTER_UPDATE")
+    eq(#a.chat, n, "same member, no second warning")
+    a.groupSize = 2
+    a.units.party1 = a.units.party2
+    H.fire(a, "GROUP_ROSTER_UPDATE")
+    a.units.party1, a.groupSize = friend, 3
+    a.units.party2 = { name = "Otherfriend", faction = "Alliance" }
+    H.fire(a, "GROUP_ROSTER_UPDATE")
+    eq(#a.chat, n + 1, "rejoining after a clean roster warns again")
+    noErrors(a)
+end)
+
+test("Watchlist revisions with the same timestamp settle the same way everywhere", function()
+    local a, b = H.newClient("Alice"), H.newClient("Bob")
+    H.advance(20)
+    local key, full = a.KOS:Canonical("Kindeyes")
+    local t = a.KOS:Now()
+    local one = { by = "Bob-Forever", t = t, note = "Harassment" }
+    local two = { by = "Bob-Forever", t = t, note = "Ninja looting" }
+    local function report(c)
+        local v = watched(c, "Kindeyes").votes["bob-forever"]
+        return v.del and "removed" or v.note
+    end
+    a.KOS:MergeVote(key, full, one, nil, nil, true)
+    a.KOS:MergeVote(key, full, two, nil, nil, true)
+    b.KOS:MergeVote(key, full, two, nil, nil, true)
+    b.KOS:MergeVote(key, full, one, nil, nil, true)
+    eq(report(a), "Ninja looting")
+    eq(report(b), "Ninja looting")
+    local removed = { by = "Bob-Forever", t = t, del = true }
+    a.KOS:MergeVote(key, full, removed, nil, nil, true)
+    b.KOS:MergeVote(key, full, removed, nil, nil, true)
+    a.KOS:MergeVote(key, full, one, nil, nil, true)
+    eq(report(a), "removed")
+    eq(report(b), "removed")
+end)
+
 test("Recent filters, pages and opens the right reason picker after the player is gone", function()
     H.forever = true
     local a = H.newClient("Alice")

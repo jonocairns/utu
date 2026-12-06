@@ -39,37 +39,59 @@ local function recentQueue(hostile, interacted)
     return interacted and faction.interacted or faction.nearby
 end
 
+-- A row stays under "Targets & group" for RECENT_AGE after the last target
+-- or group sighting; passive sightings refresh the row but not that clock.
+local function interactedRecently(row, now)
+    return row.interactedAt ~= nil and now - row.interactedAt < RECENT_AGE
+end
+
 local function observeRecent(info, source, key, full)
     if info.hostile == nil or key == KOS:MyKey() then return end
     local now = GetTime()
     local previous = recentByName[key]
     local interacted = source == "target" or source == "group"
+    local interactedAt = interacted and now or nil
     if previous then
         local age = now - previous.at
-        if previous.hostile == info.hostile and age < RECENT_REPEAT and (not interacted or previous.interacted) then return end
-        local oldQueue = recentQueue(previous.hostile, previous.interacted)
+        local addsPlace = source ~= "group" and not previous.zone
+        if previous.hostile == info.hostile and age < RECENT_REPEAT and not addsPlace
+            and (not interacted or (previous.interactedAt and now - previous.interactedAt < RECENT_REPEAT)) then return end
+        local oldQueue = recentQueue(previous.hostile, previous.queued)
         for i, row in ipairs(oldQueue) do
             if row == previous then table.remove(oldQueue, i); break end
         end
-        interacted = interacted or (previous.interacted and age < RECENT_AGE)
+        if not interacted and interactedRecently(previous, now) then interactedAt = previous.interactedAt end
     end
+    local queued = interactedAt ~= nil
     local row = {
         key = key, full = full, guid = info.guid or (previous and previous.guid),
         class = info.class or (previous and previous.class), hostile = info.hostile,
-        at = now, source = source, interacted = interacted, zone = source ~= "group" and zoneString() or nil,
+        at = now, source = source, interactedAt = interactedAt, queued = queued, interacted = queued,
+        zone = source ~= "group" and zoneString() or nil,
     }
-    local queue = recentQueue(row.hostile, row.interacted)
+    local queue = recentQueue(row.hostile, queued)
     queue[#queue + 1] = row
     recentByName[key] = row
-    if #queue > (interacted and INTERACTED_LIMIT or NEARBY_LIMIT) then
+    if #queue > (queued and INTERACTED_LIMIT or NEARBY_LIMIT) then
         recentByName[table.remove(queue, 1).key] = nil
     end
+end
+
+-- Faction from the session history: true = other faction, false = mine,
+-- nil = not seen in the last RECENT_AGE.
+function KOS:RecentHostile(name)
+    local key = self:Canonical(name)
+    local row = key and recentByName[key]
+    if row and GetTime() - row.at < RECENT_AGE then return row.hostile end
 end
 
 function KOS:RecentPlayers()
     local rows, now = {}, GetTime()
     for _, row in pairs(recentByName) do
-        if now - row.at < RECENT_AGE then rows[#rows + 1] = row end
+        if now - row.at < RECENT_AGE then
+            row.interacted = interactedRecently(row, now)
+            rows[#rows + 1] = row
+        end
     end
     table.sort(rows, function(a, b)
         if a.at ~= b.at then return a.at > b.at end
@@ -952,17 +974,25 @@ local function checkGroup()
     if type(count) ~= "number" then return end
     local raid = KOS.Try(IsInRaid)
     if raid == nil then return end
-    local current = {}
+    local current, unreadable = {}, false
     for i = 1, raid and count or (count - 1) do
         local info = KOS:UnitInfo((raid and "raid" or "party") .. i)
-        if info then
-            local key, full = KOS:Canonical(info.full)
-            if key and current[key] == nil then
-                local previous, readable = grouped[key], info.hostile ~= nil
-                current[key] = readable or previous == true
-                if readable and not previous then observeRecent(info, "group", key, full) end
-                if previous == nil and info.hostile ~= true then warnWatched(info.full, "is in your group") end
-            end
+        local key, full
+        if info then key, full = KOS:Canonical(info.full) end
+        if not key then
+            unreadable = true
+        elseif current[key] == nil then
+            local previous, readable = grouped[key], info.hostile ~= nil
+            current[key] = readable or previous == true
+            if readable and not previous then observeRecent(info, "group", key, full) end
+            if previous == nil and info.hostile ~= true then warnWatched(info.full, "is in your group") end
+        end
+    end
+    -- A slot we couldn't read may be anyone we already knew about: keep them
+    -- until the whole roster reads cleanly, so they don't warn again.
+    if unreadable then
+        for key, readable in pairs(grouped) do
+            if current[key] == nil then current[key] = readable end
         end
     end
     grouped = current

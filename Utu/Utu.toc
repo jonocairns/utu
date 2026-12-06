@@ -2,7 +2,7 @@
 ## Title: Utu
 ## Notes: Guild-shared PvP bounties, hunter leaderboard, and same-faction watchlist.
 ## Author: jonoc
-## Version: 0.12.0
+## Version: 0.12.1
 ## Category: PvP
 ## SavedVariables: UtuDB
 ## IconTexture: Interface\AddOns\Utu\Media\logo

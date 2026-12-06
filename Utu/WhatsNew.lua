@@ -1,6 +1,12 @@
 -- Generated from CHANGELOG.md by build.sh; edit that instead.
 local _, ns = ...
 ns.KOS.CHANGES = {
+    { "0.12.1", {
+        "|cffffd100Right list by name:|r /utu watch Name and /utu add Name use the faction from the Recent tab when you have no target, so enemies go to Wanted and allies to the Watchlist.",
+        "|cffffd100Recent stays accurate:|r players stay under |cffffd100Targets & group|r for 20 minutes after you last targeted or grouped with them, not after you last walked past them. Targeting a new teammate now records where you are.",
+        "|cffffd100No repeat group warnings:|r a watched player no longer triggers a second warning when their party slot briefly fails to load.",
+        "|cffffd100Watchlist reasons agree:|r guildies now keep the same reason when two edits to a report arrive with the same timestamp.",
+    } },
     { "0.12.0", {
         "|cffffd100Recent players.|r Open the |cffffd100Recent|r tab or type /utu recent to find players you saw in the last 20 minutes. Filter by faction, name, place, or targets and group members. Add a Watchlist report or Wanted mark even after they've left. The history is private to your session and keeps space for targets and group members in busy cities.",
     } },
